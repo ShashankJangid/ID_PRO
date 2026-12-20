@@ -31,6 +31,11 @@ import {
   extractTemplateFonts,
 } from '../src/lib/export-utils.ts';
 import fs from 'node:fs';
+import {
+  normalizeHeader,
+  suggestMappings,
+  suggestMappingsWithMeta,
+} from '../src/lib/column-mapping.ts';
 
 test('All built-in templates specify dpi: 300 so PDF exports match CR80 card size', () => {
   assert.ok(builtInTemplates.length >= 13, 'expected at least 13 built-in templates');
@@ -253,4 +258,58 @@ test('security helpers: clampCardDimension, isSafeCanvaEmbedUrl, sanitizeJsonObj
   assert.strictEqual(Object.prototype.hasOwnProperty.call(cleaned, '__proto__'), false);
   assert.strictEqual(Object.prototype.hasOwnProperty.call(cleaned.nested, 'constructor'), false);
   assert.strictEqual(({}).polluted, undefined);
+});
+
+test('column-mapping: normalizes headers, avoids false matches, resolves globally, and uses sample data', () => {
+  assert.strictEqual(normalizeHeader('Emp_Code'), 'emp code');
+  assert.strictEqual(normalizeHeader('employee.personal.fullName'), 'full name');
+  assert.strictEqual(normalizeHeader('D.O.B.'), 'dob');
+  assert.strictEqual(normalizeHeader('Contact No. (Primary)'), 'contact no primary');
+
+  // Complex real-world school/corporate sheet with tricky decoy columns
+  const headers = [
+    'PIN Code',
+    "Father's Name",
+    'Emp_Code',
+    'Student_Name',
+    'Designation',
+    'D.O.B.',
+    'Col_BG',
+    'Contact_No.',
+    'Emergency Contact No',
+    'Residential Address',
+    'Issued On',
+    'Valid Upto',
+    'Avatar Link',
+  ];
+  const rows = [
+    ['201014', 'Rajesh Kumar', 'IE0213', 'Priya Elizabeth John', 'Principal', '25-05-1972', 'O+', '9319797959', '9958176767', 'Noida Sector 75', '01-04-2026', '31-03-2027', 'https://cdn.example.com/photo1.jpg'],
+    ['201014', 'Suresh Sharma', 'IE0214', 'Amit Verma', 'Teacher', '10-10-1985', 'AB+', '9811111111', '9822222222', 'Indirapuram', '01-04-2026', '31-03-2027', 'https://cdn.example.com/photo2.png'],
+  ];
+
+  const mapped = suggestMappingsWithMeta(headers, rows);
+  const byField = Object.fromEntries(mapped.map((m) => [m.field, m.excelColumn]));
+
+  // Tricky decoys MUST NOT hijack core fields
+  assert.strictEqual(byField.code, 'Emp_Code');
+  assert.strictEqual(byField.name, 'Student_Name');
+  assert.strictEqual(byField.role, 'Designation');
+  assert.strictEqual(byField.dob, 'D.O.B.');
+  assert.strictEqual(byField.blood, 'Col_BG'); // Inferred from O+ / AB+ content!
+  assert.strictEqual(byField.contact, 'Contact_No.');
+  assert.strictEqual(byField.emergency, 'Emergency Contact No');
+  assert.strictEqual(byField.address, 'Residential Address');
+  assert.strictEqual(byField.issued, 'Issued On');
+  assert.strictEqual(byField.valid, 'Valid Upto');
+  assert.strictEqual(byField.photo, 'Avatar Link'); // Inferred from image URLs!
+
+  // Ensure exact 1-to-1 assignment (no duplicate field or header mappings)
+  const fields = mapped.map((m) => m.field);
+  const cols = mapped.map((m) => m.excelColumn);
+  assert.strictEqual(new Set(fields).size, fields.length);
+  assert.strictEqual(new Set(cols).size, cols.length);
+
+  // Backward-compatible suggestMappings returns clean { excelColumn, field } pairs
+  const simple = suggestMappings(headers, rows);
+  assert.strictEqual(simple.length, mapped.length);
 });

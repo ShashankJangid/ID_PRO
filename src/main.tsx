@@ -9,9 +9,3 @@ root.render(
     <App />
   </StrictMode>,
 )
-
-// Hide the HTML splash screen once React has rendered
-requestAnimationFrame(() => {
-  const hideSplash = (window as any).__hideSplash
-  if (typeof hideSplash === 'function') hideSplash()
-})

@@ -168,10 +168,15 @@ function App() {
 
   useEffect(() => {
     let active = true;
+    // Safety fallback so auth initialization can never hang indefinitely on a blank screen
+    const safetyTimer = setTimeout(() => {
+      if (active) setAuthLoading(false);
+    }, 6000);
+
     const unsubscribe = onAuthChange(async (u) => {
       try {
         if (u) {
-          // Switch store once cleanly before revealing the authenticated app (no double rehydrate/reset flash)
+          // Switch store cleanly (local IndexedDB resolves fast; Firestore sync runs in background)
           await switchStoreUser(u.uid);
           if (!active) return;
           sessionStorage.removeItem('logging_in');
@@ -191,13 +196,24 @@ function App() {
         if (!active) return;
         setUser(u);
         setAuthLoading(false);
+      } finally {
+        clearTimeout(safetyTimer);
       }
     });
     return () => {
       active = false;
+      clearTimeout(safetyTimer);
       unsubscribe();
     };
   }, []);
+
+  // Hide the HTML splash screen only once auth state has resolved
+  useEffect(() => {
+    if (!authLoading) {
+      const hideSplash = (window as unknown as { __hideSplash?: () => void }).__hideSplash;
+      if (typeof hideSplash === 'function') hideSplash();
+    }
+  }, [authLoading]);
 
 
 
@@ -211,8 +227,15 @@ function App() {
     }
   }, [user, hasSetup, showToast]);
 
-  // ─── Loading state (splash screen in index.html handles this visually) ───
-  if (authLoading) return null;
+  // ─── Loading state (never render a blank white screen) ───
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#060b14] text-white">
+        <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" />
+        <p className="text-xs text-slate-400">Loading your workspace...</p>
+      </div>
+    );
+  }
 
   // ─── Not signed in ───
   if (!user) {

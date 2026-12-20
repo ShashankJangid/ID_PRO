@@ -8,6 +8,8 @@ import { doc, setDoc, deleteDoc, getDoc, getDocs, collection } from 'firebase/fi
 import { db, auth } from '@/lib/firebase';
 import { autoFitTemplate } from '@/lib/templateAutoFit';
 import { clampCardDimension, isSafeCanvaEmbedUrl, sanitizeJsonObject } from '@/lib/format-utils';
+import { suggestMappings } from '@/lib/column-mapping';
+export { suggestMappings };
 
 interface AppState {
   activeTab: AppTab;
@@ -677,57 +679,6 @@ export function getFieldValue(
   return card[field] || '';
 }
 
-export function suggestMappings(headers: string[]): ColumnMapping[] {
-  const suggestions: ColumnMapping[] = [];
-  // Order more specific fields (org*, emergency) BEFORE generic ones (name, phone, address, contact)
-  const fieldPatterns: Array<[DataField, string[]]> = [
-    ['orgAddress', ['org address', 'company address', 'organization address', 'school address', 'institute address']],
-    ['orgPhone', ['org phone', 'company phone', 'organization phone', 'school phone', 'office phone']],
-    ['orgEmail', ['org email', 'company email', 'organization email', 'office email']],
-    ['orgWebsite', ['org website', 'company website', 'organization website', 'website', 'web url']],
-    ['orgTagline', ['tagline', 'subtitle', 'motto']],
-    ['orgEmergency', ['org emergency', 'company emergency', 'school emergency']],
-    ['orgName', ['organization', 'company name', 'company', 'institute name', 'institute', 'school name', 'school']],
-    ['emergency', ['emergency contact', 'emergency no', 'emergency number', 'emergency phone', 'emergencycontact', 'emergencyno', 'emergencycontactnumber', 'alt contact', 'emergency']],
-    ['dob', ['date of birth', 'birth date', 'birthdate', 'dateofbirth', 'd.o.b', 'dob']],
-    ['blood', ['blood group', 'bld grp', 'bloodgroup', 'blood']],
-    ['issued', ['issued on', 'issue date', 'issued', 'issue']],
-    ['valid', ['valid up to', 'valid upto', 'valid till', 'expiry date', 'expiry', 'valid until', 'valid']],
-    ['photo', ['photo', 'image', 'picture', 'avatar', 'pic', 'img url', 'photourl']],
-    ['custom1', ['custom1', 'field1', 'extra1']],
-    ['custom2', ['custom2', 'field2', 'extra2']],
-    ['custom3', ['custom3', 'field3', 'extra3']],
-    ['code', ['emp code', 'employee code', 'roll no', 'rollno', 'roll number', 'rollnumber', 'employeeid', 'studentid', 'admissionnumber', 'registration', 'id no', 'id_no', 'idno', 'code', 'id']],
-    ['role', ['designation', 'designations', 'department', 'position', 'role', 'class', 'post', 'title']],
-    ['contact', ['contact no', 'contact number', 'contactnumber', 'primarymobileno', 'mobileno', 'contact', 'phone', 'mobile', 'tel', 'cell']],
-    ['address', ['residential address', 'permanent address', 'address', 'addr', 'residence', 'location']],
-    ['name', ['full name', 'employee name', 'student name', 'first name', 'employeename', 'studentname', 'name']],
-  ];
-
-  const usedFields = new Set<DataField>();
-  headers.forEach((header) => {
-    const h = header.toLowerCase().trim();
-    if (!h) return;
-    const parts = h.split('.');
-    const lastPart = parts[parts.length - 1];
-
-    for (const [field, patterns] of fieldPatterns) {
-      if (usedFields.has(field)) continue;
-      if (patterns.some((p) => {
-        if (p === 'id' || p === 'dob' || p === 'tel') {
-          return new RegExp(`(^|[^a-z0-9])${p}([^a-z0-9]|$)`).test(lastPart);
-        }
-        return lastPart.includes(p);
-      })) {
-        suggestions.push({ excelColumn: header, field });
-        usedFields.add(field);
-        break;
-      }
-    }
-  });
-  return suggestions;
-}
-
 export async function syncStoreWithFirestore(userId: string | null) {
   if (!userId) return;
 
@@ -909,8 +860,10 @@ export async function switchStoreUser(userId: string | null) {
     useAppStore.persist.setOptions({ name });
     await useAppStore.persist.rehydrate();
 
-    // Sync with Firestore cloud storage bound strictly to this user ID
-    await syncStoreWithFirestore(userId);
+    // Sync with Firestore cloud storage in the background so the UI renders immediately
+    // from local IndexedDB instead of blocking on a blank screen when network/Firestore is slow.
+    syncStoreWithFirestore(userId)
+      .catch((err) => console.warn('Background Firestore sync failed:', err));
     sessionIsDirty = false;
   } else {
     // Switch to guest storage key

@@ -16,8 +16,11 @@ import {
   Globe,
   DownloadCloud,
   Loader2,
+  Sparkles,
+  AlertCircle,
 } from 'lucide-react';
-import { useAppStore, suggestMappings } from '@/store';
+import { useAppStore } from '@/store';
+import { suggestMappingsWithMeta, type MappingConfidence, type MappingReason } from '@/lib/column-mapping';
 import { readFileAsBase64 } from '@/lib/file-utils';
 import {
   validateTargetUrl,
@@ -306,6 +309,8 @@ const DataImport: React.FC = () => {
     }))
   );
   const [columnMappings, setColumnMappings] = useState<{ excelColumn: string; field: DataField }[]>([]);
+  const [mappingMeta, setMappingMeta] = useState<Record<string, { confidence: MappingConfidence; reason: MappingReason }>>({});
+  const [mappingFilter, setMappingFilter] = useState<'all' | 'mapped' | 'unmapped'>('all');
 
   const [step, setStep] = useState<'upload' | 'map' | 'preview'>('upload');
   const [fileName, setFileName] = useState('');
@@ -388,12 +393,16 @@ const DataImport: React.FC = () => {
         setHeaders(hdrs);
         setRows(dataRows);
 
-        // Auto-suggest mappings
-        const suggested = suggestMappings(hdrs);
-        setColumnMappings(suggested);
+        // Auto-suggest mappings using both header names and real sample values
+        const suggested = suggestMappingsWithMeta(hdrs, dataRows);
+        setColumnMappings(suggested.map(({ excelColumn, field }) => ({ excelColumn, field })));
+        const meta: Record<string, { confidence: MappingConfidence; reason: MappingReason }> = {};
+        suggested.forEach((s) => { meta[s.excelColumn] = { confidence: s.confidence, reason: s.reason }; });
+        setMappingMeta(meta);
+        setMappingFilter('all');
 
         setStep('map');
-        showToast(`Found ${dataRows.length} records with ${hdrs.length} columns`, 'success');
+        showToast(`Found ${dataRows.length} records • Auto-mapped ${suggested.length}/${hdrs.length} columns`, 'success');
       } catch (err) {
         showToast('Error parsing file: ' + (err as Error).message, 'error');
       }
@@ -479,12 +488,16 @@ const DataImport: React.FC = () => {
       setHeaders(hdrs);
       setRows(dataRows);
 
-      // Auto-suggest mappings
-      const suggested = suggestMappings(hdrs);
-      setColumnMappings(suggested);
+      // Auto-suggest mappings using both header names and real sample values
+      const suggested = suggestMappingsWithMeta(hdrs, dataRows);
+      setColumnMappings(suggested.map(({ excelColumn, field }) => ({ excelColumn, field })));
+      const meta: Record<string, { confidence: MappingConfidence; reason: MappingReason }> = {};
+      suggested.forEach((s) => { meta[s.excelColumn] = { confidence: s.confidence, reason: s.reason }; });
+      setMappingMeta(meta);
+      setMappingFilter('all');
 
       setStep('map');
-      showToast(`Fetched ${dataRows.length} records successfully!`, 'success');
+      showToast(`Fetched ${dataRows.length} records • Auto-mapped ${suggested.length}/${hdrs.length} columns`, 'success');
     } catch (err: any) {
       // Ensure input is cleared in case of validation exception/cancellation/failure
       setCurlInput('');
@@ -641,8 +654,8 @@ const DataImport: React.FC = () => {
   };
 
   const autoSuggestBothMappings = (erpCols: string[], excelCols: string[]) => {
-    const erpSuggestions = suggestMappings(erpCols);
-    const excelSuggestions = suggestMappings(excelCols);
+    const erpSuggestions = suggestMappingsWithMeta(erpCols, erpRows);
+    const excelSuggestions = suggestMappingsWithMeta(excelCols, excelRows);
 
     const mappings: Record<string, { source: 'erp' | 'excel' | 'none'; column: string }> = {};
 
@@ -802,12 +815,29 @@ const DataImport: React.FC = () => {
     setStep('preview');
   };
 
-  const handleMappingChange = (excelCol: string, field: DataField) => {
-    const filtered = columnMappings.filter((m) => m.excelColumn !== excelCol);
+  const handleMappingChange = (excelCol: string, field: DataField | '') => {
+    const filtered = columnMappings.filter(
+      (m) => m.excelColumn !== excelCol && (!field || m.field !== field)
+    );
     if (field) {
       filtered.push({ excelColumn: excelCol, field });
     }
     setColumnMappings(filtered);
+    setMappingMeta((prev) => {
+      if (!prev[excelCol]) return prev;
+      const next = { ...prev };
+      delete next[excelCol];
+      return next;
+    });
+  };
+
+  const rerunSmartAutoMap = () => {
+    const suggested = suggestMappingsWithMeta(headers, rows);
+    setColumnMappings(suggested.map(({ excelColumn, field }) => ({ excelColumn, field })));
+    const meta: Record<string, { confidence: MappingConfidence; reason: MappingReason }> = {};
+    suggested.forEach((s) => { meta[s.excelColumn] = { confidence: s.confidence, reason: s.reason }; });
+    setMappingMeta(meta);
+    showToast(`Smart Auto-Map matched ${suggested.length} of ${headers.length} columns`, 'success');
   };
 
   const getMappedField = (excelCol: string): DataField | '' => {
@@ -1583,34 +1613,34 @@ const DataImport: React.FC = () => {
                   Clear All
                 </button>
               </div>
-              <div className="divide-y divide-gray-50 max-h-64 overflow-y-auto">
+              <div className="divide-y divide-gray-50 dark:divide-white/5 max-h-64 overflow-y-auto">
                 {cardDataList.map((card, idx) => (
                   <div
                     key={idx}
-                    className={`px-5 py-2.5 flex items-center gap-3 ${idx === activeCardIndex ? 'bg-emerald-50' : ''
+                    className={`px-5 py-2.5 flex items-center gap-3 transition-colors ${idx === activeCardIndex ? 'bg-emerald-50 dark:bg-emerald-950/25' : 'hover:bg-gray-50/70 dark:hover:bg-white/5'
                       }`}
                   >
                     <span className="text-xs text-gray-400 w-8">{idx + 1}</span>
                     {card.photo ? (
                       <img src={card.photo} alt="" className="w-8 h-8 rounded-full object-cover flex-shrink-0" />
                     ) : (
-                      <UserCircle2 className="w-8 h-8 text-gray-300 flex-shrink-0" />
+                      <UserCircle2 className="w-8 h-8 text-gray-300 dark:text-gray-600 flex-shrink-0" />
                     )}
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-gray-900 truncate">{card.name}</p>
-                      <p className="text-xs text-gray-500">
+                      <p className="text-sm font-medium text-gray-900 dark:text-white truncate">{card.name}</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
                         {card.code} • {card.role}
                       </p>
                     </div>
                     <button
                       onClick={() => startEdit(idx)}
-                      className="p-1.5 text-gray-400 hover:text-emerald-600 hover:bg-emerald-50 rounded transition-colors"
+                      className="p-1.5 text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded transition-colors"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
                     <button
                       onClick={() => deleteRecord(idx)}
-                      className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                      className="p-1.5 text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1746,100 +1776,231 @@ const DataImport: React.FC = () => {
               </button>
             </div>
           </div>
-        ) : (
-          <div className="bg-white dark:bg-[hsl(222,47%,9%)] rounded-xl border border-gray-200 dark:border-[hsl(222,47%,18%)] shadow-sm">
-            <div className="px-5 py-3 border-b border-gray-100 dark:border-[hsl(222,47%,18%)] flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-gray-900 dark:text-white">Map Columns</h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Match Excel columns to card fields. Name and Code are required.
-                </p>
-              </div>
-              <span className="text-xs text-gray-500 bg-gray-100 dark:bg-[hsl(222,47%,13%)] dark:text-gray-400 px-2 py-1 rounded">
-                {fileName}
-              </span>
-            </div>
-            <div className="divide-y divide-gray-50 dark:divide-[hsl(222,47%,18%)] max-h-96 overflow-y-auto">
-              {headers.map((header, idx) => (
-                <div key={idx} className="px-5 py-3 flex items-center gap-4">
-                  <div className="flex-1">
-                    <p className="text-sm font-medium text-gray-900 dark:text-white">{header}</p>
-                    <p className="text-xs text-gray-400 dark:text-gray-500">
-                      Sample: {rows[0]?.[idx] || 'N/A'}
+        ) : (() => {
+          const mappedCount = columnMappings.length;
+          const hasName = columnMappings.some((m) => m.field === 'name');
+          const hasCode = columnMappings.some((m) => m.field === 'code');
+          const mappedFieldsSet = new Set(columnMappings.map((m) => m.field));
+          const filteredHeaders = headers
+            .map((header, idx) => ({ header, idx }))
+            .filter(({ header }) => {
+              const isMapped = Boolean(getMappedField(header));
+              if (mappingFilter === 'mapped') return isMapped;
+              if (mappingFilter === 'unmapped') return !isMapped;
+              return true;
+            });
+
+          return (
+            <div className="bg-white dark:bg-[hsl(222,47%,9%)] rounded-2xl border border-gray-200 dark:border-[hsl(222,47%,18%)] shadow-sm overflow-hidden">
+              {/* Upgraded Mapping Header */}
+              <div className="px-5 py-4 border-b border-gray-100 dark:border-[hsl(222,47%,18%)] bg-gray-50/70 dark:bg-white/[0.02] space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                      Smart Column Mapping
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                        {mappedCount} / {headers.length} mapped
+                      </span>
+                    </h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      Columns were matched automatically using header names and sample values. Adjust anything below if needed.
                     </p>
                   </div>
-                  <ArrowRight className="w-4 h-4 text-gray-300" />
-                  <select
-                    value={getMappedField(header)}
-                    onChange={(e) => handleMappingChange(header, e.target.value as DataField)}
-                    className="w-48 px-2.5 py-1.5 bg-white dark:bg-[hsl(222,47%,13%)] border border-gray-300 dark:border-[hsl(222,47%,18%)] rounded-lg text-xs text-gray-900 dark:text-white outline-none"
-                  >
-                    <option value="">-- Skip --</option>
-                    {Object.entries(fieldLabels).map(([field, label]) => (
-                      <option key={field} value={field}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <span className="text-[11px] text-gray-500 dark:text-gray-400 bg-white dark:bg-[hsl(222,47%,13%)] border border-gray-200 dark:border-white/10 px-2.5 py-1 rounded-lg max-w-[160px] truncate">
+                      {fileName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={rerunSmartAutoMap}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-[hsl(222,47%,13%)] border border-emerald-300 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Auto-Map
+                    </button>
+                  </div>
                 </div>
-              ))}
+
+                {/* Required Status + Quick Filter */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${hasName ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300' : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'}`}>
+                      {hasName ? <CheckCircle2 className="w-3 h-3" /> : <AlertCircle className="w-3 h-3" />}
+                      Name {hasName ? 'Mapped' : 'Required'}
+                    </span>
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${hasCode ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300' : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'}`}>
+                      {hasCode ? <CheckCircle2 className="w-3 h-3" /> : <AlertCircle className="w-3 h-3" />}
+                      Code {hasCode ? 'Mapped' : 'Required'}
+                    </span>
+                  </div>
+                  <div className="flex bg-gray-100 dark:bg-[hsl(222,47%,13%)] rounded-lg p-0.5">
+                    {([
+                      ['all', `All (${headers.length})`],
+                      ['mapped', `Mapped (${mappedCount})`],
+                      ['unmapped', `Skipped (${headers.length - mappedCount})`],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setMappingFilter(key)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                          mappingFilter === key
+                            ? 'bg-white dark:bg-[hsl(222,47%,9%)] text-gray-900 dark:text-white shadow-sm'
+                            : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Mapping Rows */}
+              <div className="divide-y divide-gray-100 dark:divide-[hsl(222,47%,18%)] max-h-[420px] overflow-y-auto">
+                {filteredHeaders.map(({ header, idx }) => {
+                  const mappedField = getMappedField(header);
+                  const meta = mappingMeta[header];
+                  const samples: string[] = [];
+                  for (let r = 0; r < rows.length && samples.length < 3; r++) {
+                    const val = String(rows[r]?.[idx] ?? '').trim();
+                    if (val && !samples.includes(val)) samples.push(val);
+                  }
+
+                  return (
+                    <div
+                      key={`${header}-${idx}`}
+                      className={`px-5 py-3 flex flex-col sm:flex-row sm:items-center gap-3 transition-colors ${
+                        mappedField
+                          ? 'bg-white dark:bg-[hsl(222,47%,9%)] hover:bg-emerald-50/30 dark:hover:bg-emerald-950/10'
+                          : 'bg-gray-50/40 dark:bg-white/[0.01] hover:bg-gray-50 dark:hover:bg-white/[0.03]'
+                      }`}
+                    >
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                              mappedField ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'
+                            }`}
+                          />
+                          <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">{header}</p>
+                          {mappedField && meta && (
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                meta.confidence === 'high'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300'
+                              }`}
+                            >
+                              {meta.reason === 'exact' ? 'Exact match' : meta.reason === 'content' ? 'Data match' : 'Auto-matched'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1 pl-4">
+                          {samples.length > 0 ? (
+                            samples.map((s, sIdx) => (
+                              <span
+                                key={sIdx}
+                                className="text-[11px] font-mono text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-white/5 px-1.5 py-0.5 rounded max-w-[180px] truncate"
+                              >
+                                {s}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-[11px] text-gray-400 italic">No sample data</span>
+                          )}
+                        </div>
+                      </div>
+                      <ArrowRight className={`hidden sm:block w-4 h-4 flex-shrink-0 ${mappedField ? 'text-emerald-500' : 'text-gray-300 dark:text-gray-600'}`} />
+                      <select
+                        value={mappedField}
+                        onChange={(e) => handleMappingChange(header, e.target.value as DataField | '')}
+                        className={`w-full sm:w-52 px-3 py-2 rounded-lg text-xs font-medium outline-none border transition-colors ${
+                          mappedField
+                            ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-700/60 text-gray-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40'
+                            : 'bg-white dark:bg-[hsl(222,47%,13%)] border-gray-300 dark:border-[hsl(222,47%,18%)] text-gray-600 dark:text-gray-300 focus:ring-2 focus:ring-emerald-500/30'
+                        }`}
+                      >
+                        <option value="">— Skip column —</option>
+                        {Object.entries(fieldLabels).map(([field, label]) => {
+                          const isReq = field === 'name' || field === 'code';
+                          const usedElsewhere = mappedFieldsSet.has(field as DataField) && mappedField !== field;
+                          return (
+                            <option key={field} value={field}>
+                              {label}{isReq ? ' *' : ''}{usedElsewhere ? ' (reassign)' : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  );
+                })}
+                {filteredHeaders.length === 0 && (
+                  <div className="px-5 py-10 text-center text-xs text-gray-400">
+                    No columns match this filter.
+                  </div>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="px-5 py-3.5 border-t border-gray-100 dark:border-[hsl(222,47%,18%)] bg-gray-50/50 dark:bg-white/[0.02] flex items-center justify-between gap-3">
+                <button
+                  onClick={() => setStep('upload')}
+                  className="px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                >
+                  Back
+                </button>
+                <button
+                  onClick={processImport}
+                  disabled={!hasName || !hasCode}
+                  className="px-5 py-2 bg-emerald-600 text-white rounded-lg text-xs font-semibold hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2 shadow-sm transition-colors"
+                >
+                  Preview Data ({rows.length})
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
-            <div className="px-5 py-3 border-t border-gray-100 dark:border-[hsl(222,47%,18%)] flex justify-between">
-              <button
-                onClick={() => setStep('upload')}
-                className="px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800"
-              >
-                Back
-              </button>
-              <button
-                onClick={processImport}
-                className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-medium hover:bg-emerald-700 flex items-center gap-2"
-              >
-                Preview Data
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )
+          );
+        })()
       )}
 
       {/* Step 3: Preview */}
       {step === 'preview' && (
         <div className="space-y-4">
           {/* Bulk Apply Common Values */}
-          <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 space-y-4 animate-in">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-2">
-              <h3 className="text-xs font-bold text-gray-900 uppercase tracking-wider text-emerald-950">Bulk Apply Common Values</h3>
+          <div className="bg-white dark:bg-[hsl(222,47%,9%)] rounded-xl border border-gray-200 dark:border-[hsl(222,47%,18%)] shadow-sm p-5 space-y-4 animate-in">
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-[hsl(222,47%,18%)] pb-2">
+              <h3 className="text-xs font-bold text-gray-900 dark:text-white uppercase tracking-wider">Bulk Apply Common Values</h3>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Issued Date</label>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">Issued Date</label>
                 <input
                   type="text"
                   placeholder="DD-MM-YYYY"
                   value={bulkIssued}
                   onChange={(e) => setBulkIssued(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,13%)] text-gray-900 dark:text-white rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Valid Upto</label>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">Valid Upto</label>
                 <input
                   type="text"
                   placeholder="DD-MM-YYYY"
                   value={bulkValid}
                   onChange={(e) => setBulkValid(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,13%)] text-gray-900 dark:text-white rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Emergency Number</label>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">Emergency Number</label>
                 <input
                   type="text"
                   placeholder="e.g. +91 99999 99999"
                   value={bulkEmergency}
                   onChange={(e) => setBulkEmergency(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,13%)] text-gray-900 dark:text-white rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
             </div>
@@ -1847,7 +2008,7 @@ const DataImport: React.FC = () => {
               <button
                 type="button"
                 onClick={handleBulkApply}
-                className="px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs font-bold transition-all shadow-sm shadow-emerald-100/50"
+                className="px-4 py-2 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 rounded-lg text-xs font-bold transition-all"
               >
                 Apply to All Cards
               </button>
