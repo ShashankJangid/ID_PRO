@@ -19,6 +19,7 @@ import { useAppStore } from '@/store';
 import { useShallow } from 'zustand/react/shallow';
 import type { User } from '@/lib/firebase';
 import Logo from './shared/Logo';
+import { normalizeHexColor } from '@/lib/format-utils';
 
 const navItems = [
   { id: 'dashboard',    label: 'Dashboard',       icon: LayoutDashboard },
@@ -38,21 +39,31 @@ interface LayoutProps {
 const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [showColorPicker, setShowColorPicker] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const accentTypeKey = `cardgen_accent_type_${user.uid}`;
+  const gradientAccentKey = `cardgen_gradient_accent_${user.uid}`;
+
   const [colorType, setColorType] = useState<'solid' | 'gradient'>(() => {
-    return (localStorage.getItem('cardgen_accent_type') as 'solid' | 'gradient') || 'solid';
+    return (localStorage.getItem(accentTypeKey) as 'solid' | 'gradient') || 'solid';
   });
   const [gradientAccent, setGradientAccent] = useState<string>(() => {
-    return localStorage.getItem('cardgen_gradient_accent') || 'linear-gradient(135deg, #10b981, #14b8a6)';
+    return localStorage.getItem(gradientAccentKey) || 'linear-gradient(135deg, #10b981, #14b8a6)';
   });
+
+  useEffect(() => {
+    setAvatarFailed(false);
+    setColorType((localStorage.getItem(accentTypeKey) as 'solid' | 'gradient') || 'solid');
+    setGradientAccent(localStorage.getItem(gradientAccentKey) || 'linear-gradient(135deg, #10b981, #14b8a6)');
+  }, [accentTypeKey, gradientAccentKey]);
 
   const toggleColorType = (type: 'solid' | 'gradient') => {
     setColorType(type);
-    localStorage.setItem('cardgen_accent_type', type);
+    localStorage.setItem(accentTypeKey, type);
   };
 
   const selectGradientAccent = (gradStr: string, primaryHex: string) => {
     setGradientAccent(gradStr);
-    localStorage.setItem('cardgen_gradient_accent', gradStr);
+    localStorage.setItem(gradientAccentKey, gradStr);
     setThemeColor(primaryHex);
   };
 
@@ -92,17 +103,10 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
     const cursorPos = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
     const smoothPos = { ...cursorPos };
     let rafId = 0;
-
-    const onMove = (e: MouseEvent) => {
-      cursorPos.x = e.clientX;
-      cursorPos.y = e.clientY;
-    };
-    window.addEventListener('mousemove', onMove, { passive: true });
+    let isRunning = false;
 
     const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-    const tick = () => {
-      smoothPos.x = lerp(smoothPos.x, cursorPos.x, 0.08);
-      smoothPos.y = lerp(smoothPos.y, cursorPos.y, 0.08);
+    const paint = () => {
       if (bgRef.current) {
         const { x, y } = smoothPos;
         bgRef.current.style.background = [
@@ -116,9 +120,34 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
           `#000000`,
         ].join('');
       }
-      rafId = requestAnimationFrame(tick);
     };
-    rafId = requestAnimationFrame(tick);
+
+    const tick = () => {
+      smoothPos.x = lerp(smoothPos.x, cursorPos.x, 0.08);
+      smoothPos.y = lerp(smoothPos.y, cursorPos.y, 0.08);
+      paint();
+
+      if (Math.abs(smoothPos.x - cursorPos.x) > 0.5 || Math.abs(smoothPos.y - cursorPos.y) > 0.5) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        smoothPos.x = cursorPos.x;
+        smoothPos.y = cursorPos.y;
+        paint();
+        isRunning = false;
+      }
+    };
+
+    const onMove = (e: MouseEvent) => {
+      cursorPos.x = e.clientX;
+      cursorPos.y = e.clientY;
+      if (!isRunning) {
+        isRunning = true;
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    paint();
+    window.addEventListener('mousemove', onMove, { passive: true });
 
     return () => {
       window.removeEventListener('mousemove', onMove);
@@ -134,11 +163,6 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
   };
 
   const handleNavClick = (item: (typeof navItems)[0]) => {
-    if ((item as any).requiresSetup && !hasSetup) {
-      showToast('Please set up your organization first!', 'error');
-      setActiveTab('organization');
-      return;
-    }
     if (item.requiresTemplate && !activeTemplateId) {
       showToast('Please select a template first!', 'error');
       setActiveTab('templates');
@@ -147,7 +171,8 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
     setActiveTab(item.id as import('@/types').AppTab);
   };
 
-  const userInitial = (user.displayName || user.email || '?')[0].toUpperCase();
+  const userInitial = (user.displayName || user.email || user.phoneNumber || '?')[0].toUpperCase();
+  const orgLogoSrc = organization.logos?.[0]?.data || organization.logo;
 
   return (
     <div ref={bgRef} className="flex h-screen w-screen bg-slate-50 dark:bg-black overflow-hidden transition-colors duration-300 relative">
@@ -197,7 +222,7 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive   = activeTab === item.id;
-              const isDisabled = ((item as any).requiresSetup && !hasSetup) || (item.requiresTemplate && !activeTemplateId);
+              const isDisabled = Boolean(item.requiresTemplate && !activeTemplateId);
 
               return (
                 <button
@@ -225,9 +250,10 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
                 >
                   <Icon
                     className={`flex-shrink-0 w-[18px] h-[18px] ${
-                      isActive   ? 'text-emerald-600 dark:text-emerald-400'
-                      : isDisabled ? 'text-gray-300 dark:text-[hsl(224,71%,20%)]'
-                                  : 'text-gray-500 dark:text-[hsl(213,31%,50%)]'
+                      isActive
+                        ? colorType === 'gradient' ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
+                        : isDisabled ? 'text-gray-300 dark:text-[hsl(224,71%,20%)]'
+                                     : 'text-gray-500 dark:text-[hsl(213,31%,50%)]'
                     }`}
                   />
                   {!collapsed && (
@@ -249,8 +275,8 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
           {hasSetup && organization.name && !collapsed && (
             <div className="px-4 py-3 border-t border-slate-200/50 dark:border-white/5 bg-slate-500/5 dark:bg-white/5 flex-shrink-0">
               <div className="flex items-center gap-2">
-                {organization.logo ? (
-                  <img src={organization.logo} alt="" className="w-7 h-7 rounded object-contain bg-white flex-shrink-0" />
+                {orgLogoSrc ? (
+                  <img src={orgLogoSrc} alt="" className="w-7 h-7 rounded object-contain bg-white flex-shrink-0" />
                 ) : (
                   <div className="w-7 h-7 rounded bg-emerald-100 dark:bg-emerald-900/40 flex items-center justify-center flex-shrink-0">
                     <Building2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -312,7 +338,7 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
 
                 {/* Collapsible Colors Content */}
                 <div
-                  className={`transition-all duration-350 ease-in-out overflow-hidden ${
+                  className={`transition-all duration-300 ease-in-out overflow-hidden ${
                     showColorPicker
                       ? 'max-h-48 opacity-100 mt-2 px-1'
                       : 'max-h-0 opacity-0 pointer-events-none'
@@ -380,7 +406,7 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
                         >
                           <input
                             type="color"
-                            value={themeColor}
+                            value={normalizeHexColor(themeColor, '#4165b4')}
                             onChange={(e) => setThemeColor(e.target.value)}
                             className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
                           />
@@ -438,30 +464,33 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
             </button>
 
             {/* User row */}
-            <div className={`pt-2 border-t border-slate-200/50 dark:border-white/5 flex items-center ${collapsed ? 'justify-center' : 'justify-between px-1'}`}>
-              {user.photoURL ? (
-                <img src={user.photoURL} alt="" className="w-7 h-7 rounded-full object-cover flex-shrink-0" />
+            <div className={`pt-2 border-t border-slate-200/50 dark:border-white/5 flex ${collapsed ? 'flex-col items-center gap-2' : 'items-center justify-between px-1'}`}>
+              {user.photoURL && !avatarFailed ? (
+                <img
+                  src={user.photoURL}
+                  alt=""
+                  onError={() => setAvatarFailed(true)}
+                  className="w-7 h-7 rounded-full object-cover flex-shrink-0"
+                />
               ) : (
                 <div className="w-7 h-7 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 flex items-center justify-center text-xs font-bold text-white flex-shrink-0">
                   {userInitial}
                 </div>
               )}
               {!collapsed && (
-                <>
-                  <div className="flex-1 min-w-0 mx-2">
-                    <p className="text-xs font-semibold text-gray-700 dark:text-[hsl(213,31%,80%)] truncate">{user.displayName || 'User'}</p>
-                    <p className="text-[10px] text-gray-400 dark:text-[hsl(215,16%,45%)] truncate">{user.email}</p>
-                  </div>
-                  <button
-                    onClick={onSignOut}
-                    title="Sign out"
-                    aria-label="Sign out"
-                    className="p-1 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-400 dark:text-[hsl(215,16%,45%)] hover:text-red-500 transition-colors"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                  </button>
-                </>
+                <div className="flex-1 min-w-0 mx-2">
+                  <p className="text-xs font-semibold text-gray-700 dark:text-[hsl(213,31%,80%)] truncate">{user.displayName || 'User'}</p>
+                  <p className="text-[10px] text-gray-400 dark:text-[hsl(215,16%,45%)] truncate">{user.email || user.phoneNumber || ''}</p>
+                </div>
               )}
+              <button
+                onClick={onSignOut}
+                title="Sign out"
+                aria-label="Sign out"
+                className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-400 dark:text-[hsl(215,16%,45%)] hover:text-red-500 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
         </aside>

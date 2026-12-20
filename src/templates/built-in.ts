@@ -34,6 +34,7 @@ function txt(
       textAlign: (opts.textAlign as any) || 'left',
       textTransform: (opts.textTransform as any) || 'none',
       letterSpacing: opts.letterSpacing || 0,
+      lineHeight: opts.lineHeight,
       backgroundColor: opts.backgroundColor,
       borderRadius: opts.borderRadius,
     },
@@ -137,6 +138,7 @@ export const whiteBlankTemplate: CardTemplate = {
   category: 'minimal',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     shape('Background', 'rectangle', 0, 0, 638, 1010, {
@@ -160,6 +162,7 @@ export const premiumTechTemplate: CardTemplate = {
   category: 'corporate',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     shape('Background', 'rectangle', 0, 0, 638, 1010, {
@@ -370,6 +373,7 @@ export const luxuryGoldTemplate: CardTemplate = {
   category: 'corporate',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     shape('Background', 'rectangle', 0, 0, 638, 1010, {
@@ -587,6 +591,7 @@ export const corporateProTemplate: CardTemplate = {
   category: 'corporate',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     // Dark header band
@@ -859,6 +864,7 @@ export const schoolClassicTemplate: CardTemplate = {
   category: 'school',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     // White top area
@@ -1162,6 +1168,7 @@ export const minimalElegantTemplate: CardTemplate = {
   category: 'minimal',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     // White background
@@ -1353,6 +1360,7 @@ export const medicalTemplate: CardTemplate = {
   category: 'medical',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     // Gradient blue header
@@ -1620,6 +1628,7 @@ export const eventBadgeTemplate: CardTemplate = {
   category: 'event',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     // Dark gradient bg
@@ -1813,6 +1822,7 @@ export const modernGradientTemplate: CardTemplate = {
   category: 'corporate',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     // Gradient background
@@ -2047,6 +2057,7 @@ export const horizontalCorporateTemplate: CardTemplate = {
   category: 'corporate',
   cardWidth: 1010,
   cardHeight: 638,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     // Full background
@@ -2381,6 +2392,7 @@ export const cyberpunkSecurityTemplate: CardTemplate = {
   category: 'corporate',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     shape('Dark BG', 'rectangle', 0, 0, 638, 1010, { backgroundColor: '#030712' }),
@@ -2497,6 +2509,7 @@ export const glassmorphismVipTemplate: CardTemplate = {
   category: 'custom',
   cardWidth: 638,
   cardHeight: 1010,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     shape('Aurora Background', 'rectangle', 0, 0, 638, 1010, {
@@ -2618,6 +2631,7 @@ export const creativeAgencyLandscapeTemplate: CardTemplate = {
   category: 'event',
   cardWidth: 1010,
   cardHeight: 638,
+  dpi: 300,
   isBuiltIn: true,
   frontElements: [
     shape('Dark BG', 'rectangle', 0, 0, 1010, 638, { backgroundColor: '#0f172a' }),

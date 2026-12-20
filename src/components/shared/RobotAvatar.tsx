@@ -63,7 +63,10 @@ export const RobotAvatar: React.FC<RobotAvatarProps> = ({
     }
   }, []);
 
-  // Main animation loop
+  const isRunningRef = useRef(false);
+  const startLoopRef = useRef<() => void>(() => {});
+
+  // Event-driven animation loop: pauses automatically when settled instead of spinning idle at 60fps
   useEffect(() => {
     const tick = () => {
       const { headX: tx, headY: ty, eyeX: ex, eyeY: ey } = target.current;
@@ -75,24 +78,51 @@ export const RobotAvatar: React.FC<RobotAvatarProps> = ({
       c.eyeY  = lerp(c.eyeY,  ey, LERP);
 
       applyTransforms();
-      rafRef.current = requestAnimationFrame(tick);
+
+      const remaining =
+        Math.abs(c.headX - tx) +
+        Math.abs(c.headY - ty) +
+        Math.abs(c.eyeX - ex) +
+        Math.abs(c.eyeY - ey);
+
+      if (remaining > 0.08) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        c.headX = tx;
+        c.headY = ty;
+        c.eyeX = ex;
+        c.eyeY = ey;
+        applyTransforms();
+        isRunningRef.current = false;
+      }
     };
 
-    rafRef.current = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafRef.current);
+    startLoopRef.current = () => {
+      if (!isRunningRef.current) {
+        isRunningRef.current = true;
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      isRunningRef.current = false;
+    };
   }, [applyTransforms]);
 
-  // Mouse tracking — only writes to target ref, does NOT call setState
+  // Mouse tracking — only writes to target ref and wakes the loop when needed
   useEffect(() => {
     const onMouseMove = (e: MouseEvent) => {
       if (!containerRef.current) return;
 
       if (isPasswordFocusedRef.current) {
         target.current = { headX: 0, headY: 12, eyeX: 0, eyeY: 5 };
+        startLoopRef.current();
         return;
       }
       if (isSuccessRef.current) {
         target.current = { headX: 0, headY: -8, eyeX: 0, eyeY: 0 };
+        startLoopRef.current();
         return;
       }
 
@@ -115,6 +145,7 @@ export const RobotAvatar: React.FC<RobotAvatarProps> = ({
         eyeX:  norm.x * maxEye  * factor,
         eyeY:  norm.y * maxEye  * factor,
       };
+      startLoopRef.current();
     };
 
     window.addEventListener('mousemove', onMouseMove, { passive: true });
@@ -125,8 +156,10 @@ export const RobotAvatar: React.FC<RobotAvatarProps> = ({
   useEffect(() => {
     if (isPasswordFocused) {
       target.current = { headX: 0, headY: 12, eyeX: 0, eyeY: 5 };
+      startLoopRef.current();
     } else if (isSuccess) {
       target.current = { headX: 0, headY: -8, eyeX: 0, eyeY: 0 };
+      startLoopRef.current();
     }
   }, [isPasswordFocused, isSuccess]);
 

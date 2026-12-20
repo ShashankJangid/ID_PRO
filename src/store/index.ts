@@ -81,8 +81,11 @@ const defaultCardData: CardData = {
   valid: '31-05-2026', emergency: '+91-XXXXXXXXXX',
 };
 
+let cachedIDBPromise: Promise<IDBDatabase> | null = null;
+
 const getIDBDatabase = (): Promise<IDBDatabase> => {
-  return new Promise((resolve, reject) => {
+  if (cachedIDBPromise) return cachedIDBPromise;
+  cachedIDBPromise = new Promise((resolve, reject) => {
     const request = indexedDB.open('idcard-studio-db', 1);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -90,9 +93,21 @@ const getIDBDatabase = (): Promise<IDBDatabase> => {
         db.createObjectStore('keyval');
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => { cachedIDBPromise = null; };
+      db.onversionchange = () => {
+        db.close();
+        cachedIDBPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      cachedIDBPromise = null;
+      reject(request.error);
+    };
   });
+  return cachedIDBPromise;
 };
 
 const idbStorage: StateStorage = {
@@ -207,18 +222,35 @@ const deleteTemplateFromFirestore = async (userId: string, templateId: string) =
   }
 };
 
-function debounce<T extends (...args: any[]) => void>(func: T, wait: number): (...args: Parameters<T>) => void {
+const FIRESTORE_SAFE_DOC_BYTES = 900_000; // Leave headroom under Firestore's 1 MiB limit
+
+const getUtf8ByteLength = (str: string): number => {
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length;
+  return str.length;
+};
+
+let lastOversizeToastAt = 0;
+
+function createCancellableDebounce<T extends (...args: any[]) => void>(func: T, wait: number) {
   let timeout: ReturnType<typeof setTimeout> | null = null;
-  return (...args: Parameters<T>) => {
+  const wrapped = (...args: Parameters<T>) => {
     if (timeout) clearTimeout(timeout);
     timeout = setTimeout(() => {
+      timeout = null;
       func(...args);
     }, wait);
   };
+  wrapped.cancel = () => {
+    if (timeout) {
+      clearTimeout(timeout);
+      timeout = null;
+    }
+  };
+  return wrapped;
 }
 
 const saveFullStateToFirestore = async (userId: string, partialOverrides?: any) => {
-  if (!userId) return;
+  if (!userId || auth.currentUser?.uid !== userId) return;
   try {
     const currentState = useAppStore.getState();
     const state = { ...currentState, ...partialOverrides };
@@ -235,13 +267,38 @@ const saveFullStateToFirestore = async (userId: string, partialOverrides?: any) 
       themeGradientColor: state.themeGradientColor,
       updatedAt: new Date().toISOString(),
     });
+    const byteSize = getUtf8ByteLength(JSON.stringify(dataToSave));
+    if (byteSize > FIRESTORE_SAFE_DOC_BYTES) {
+      // Fall back to syncing settings/metadata without large embedded card photos
+      const compactData = sanitizeForFirestore({
+        organization: state.organization,
+        hasSetup: state.hasSetup,
+        activeTemplateId: state.activeTemplateId,
+        columnMappings: state.columnMappings,
+        exportFormat: state.exportFormat,
+        darkMode: state.darkMode,
+        themeColor: state.themeColor,
+        themeGradientColor: state.themeGradientColor,
+        updatedAt: new Date().toISOString(),
+      });
+      await setDoc(docRef, compactData, { merge: true });
+      const now = Date.now();
+      if (now - lastOversizeToastAt > 15_000) {
+        lastOversizeToastAt = now;
+        useAppStore.getState().showToast(
+          'Card data exceeds cloud sync limit (1MB) — kept safely on this device.',
+          'info'
+        );
+      }
+      return;
+    }
     await setDoc(docRef, dataToSave, { merge: true });
   } catch (e) {
     console.error('Error saving user state to Firestore:', e);
   }
 };
 
-const debouncedSaveFullStateToFirestore = debounce(saveFullStateToFirestore, 800);
+const debouncedSaveFullStateToFirestore = createCancellableDebounce(saveFullStateToFirestore, 800);
 
 let sessionIsDirty = false;
 
@@ -280,7 +337,7 @@ export const useAppStore = create<AppState>()(
           const userId = auth.currentUser?.uid;
           if (userId) {
             saveTemplateToFirestore(userId, fitted);
-            saveFullStateToFirestore(userId, { templates: [...state.templates, fitted], activeTemplateId: fitted.id });
+            saveFullStateToFirestore(userId, { activeTemplateId: fitted.id });
           }
           return { templates: [...state.templates, fitted], activeTemplateId: fitted.id };
         }),
@@ -298,10 +355,6 @@ export const useAppStore = create<AppState>()(
             }
             return t;
           });
-          const userId = auth.currentUser?.uid;
-          if (userId) {
-            saveFullStateToFirestore(userId, { templates: newTemplates });
-          }
           return { templates: newTemplates };
         }),
       deleteTemplate: (id) =>
@@ -313,8 +366,8 @@ export const useAppStore = create<AppState>()(
           }
           const nextActiveId = state.activeTemplateId === id ? null : state.activeTemplateId;
           const nextTemplates = state.templates.filter((t) => t.id !== id);
-          if (userId) {
-            saveFullStateToFirestore(userId, { templates: nextTemplates, activeTemplateId: nextActiveId });
+          if (userId && state.activeTemplateId === id) {
+            saveFullStateToFirestore(userId, { activeTemplateId: nextActiveId });
           }
           return {
             templates: nextTemplates,
@@ -463,8 +516,19 @@ export const useAppStore = create<AppState>()(
           }
 
           // Single Template import fallback
-          if (data.cardWidth && data.cardHeight && (data.frontElements || data.backElements)) {
-            const template = autoFitTemplate(data as CardTemplate);
+          if (
+            typeof data.cardWidth === 'number' && data.cardWidth > 0 &&
+            typeof data.cardHeight === 'number' && data.cardHeight > 0 &&
+            (Array.isArray(data.frontElements) || Array.isArray(data.backElements))
+          ) {
+            const template = autoFitTemplate({
+              ...data,
+              name: typeof data.name === 'string' && data.name.trim() ? data.name : 'Imported Template',
+              description: typeof data.description === 'string' ? data.description : 'Imported custom template',
+              category: data.category || 'custom',
+              frontElements: Array.isArray(data.frontElements) ? data.frontElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
+              backElements: Array.isArray(data.backElements) ? data.backElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
+            } as CardTemplate);
             const exists = get().templates.some((t) => t.id === template.id);
             if (exists) {
               get().updateTemplate(template.id, template);
@@ -477,19 +541,40 @@ export const useAppStore = create<AppState>()(
           }
 
           // Full Project Backup import
-          const newOrg = data.organization || defaultOrg;
-          const newTemplates = Array.isArray(data.templates) ? data.templates.map((t: any) => autoFitTemplate(t)) : [];
-          const newCards = Array.isArray(data.cardDataList) ? data.cardDataList : [];
-          const activeTId = data.activeTemplateId || (newTemplates[0]?.id || null);
-          const activeCIdx = typeof data.activeCardIndex === 'number' ? data.activeCardIndex : 0;
+          const rawOrg = data.organization && typeof data.organization === 'object' ? data.organization : {};
+          const newOrg: Organization = { ...defaultOrg, ...rawOrg };
+          const newTemplates: CardTemplate[] = Array.isArray(data.templates)
+            ? data.templates
+                .filter((t: any) => t && typeof t === 'object' && Number(t.cardWidth) > 0 && Number(t.cardHeight) > 0)
+                .map((t: any) =>
+                  autoFitTemplate({
+                    ...t,
+                    description: typeof t.description === 'string' ? t.description : '',
+                    frontElements: Array.isArray(t.frontElements) ? t.frontElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
+                    backElements: Array.isArray(t.backElements) ? t.backElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
+                  })
+                )
+            : [];
+          const newCards = Array.isArray(data.cardDataList)
+            ? data.cardDataList.filter((c: any) => c && typeof c === 'object')
+            : [];
+          const finalTemplates = newTemplates.length > 0 ? newTemplates : get().templates;
+          const rawActiveTId = typeof data.activeTemplateId === 'string' ? data.activeTemplateId : null;
+          const activeTId = rawActiveTId && finalTemplates.some((t: CardTemplate) => t.id === rawActiveTId)
+            ? rawActiveTId
+            : (finalTemplates[0]?.id || get().activeTemplateId);
+          const finalCards = newCards.length > 0 ? newCards : [defaultCardData];
+          const activeCIdx = typeof data.activeCardIndex === 'number'
+            ? Math.max(0, Math.min(data.activeCardIndex, finalCards.length - 1))
+            : 0;
           const colMappings = Array.isArray(data.columnMappings) ? data.columnMappings : [];
-          const setup = typeof data.hasSetup === 'boolean' ? data.hasSetup : (!!newOrg.name);
+          const setup = typeof data.hasSetup === 'boolean' ? data.hasSetup : Boolean(newOrg.name);
 
           set({
             organization: newOrg,
-            templates: newTemplates.length > 0 ? newTemplates : get().templates,
-            cardDataList: newCards.length > 0 ? newCards : [defaultCardData],
-            activeTemplateId: activeTId || get().activeTemplateId,
+            templates: finalTemplates,
+            cardDataList: finalCards,
+            activeTemplateId: activeTId,
             activeCardIndex: activeCIdx,
             columnMappings: colMappings,
             hasSetup: setup,
@@ -502,7 +587,13 @@ export const useAppStore = create<AppState>()(
                 saveTemplateToFirestore(userId, t);
               }
             });
-            saveFullStateToFirestore(userId, { organization: newOrg, cardDataList: newCards.length > 0 ? newCards : [defaultCardData] });
+            saveFullStateToFirestore(userId, {
+              organization: newOrg,
+              cardDataList: finalCards,
+              activeTemplateId: activeTId,
+              columnMappings: colMappings,
+              hasSetup: setup,
+            });
           }
 
           get().showToast('Full project backup restored in 1 click! All templates, settings, and cards loaded.', 'success');
@@ -579,43 +670,48 @@ export function getFieldValue(
 
 export function suggestMappings(headers: string[]): ColumnMapping[] {
   const suggestions: ColumnMapping[] = [];
-  const fieldPatterns: Record<DataField, string[]> = {
-    name: ['name', 'full name', 'employee name', 'student name', 'first name', 'employeename', 'studentname'],
-    role: ['role', 'designation', 'class', 'post', 'department', 'position', 'title', 'designations'],
-    code: ['code', 'emp code', 'employee code', 'roll no', 'rollno', 'id', 'id no', 'roll number', 'registration', 'employeeid', 'studentid', 'admissionnumber', 'rollnumber'],
-    dob: ['dob', 'date of birth', 'birth date', 'birthdate', 'd.o.b', 'dateofbirth'],
-    blood: ['blood', 'blood group', 'bld grp', 'bloodgroup'],
-    contact: ['contact', 'contact no', 'phone', 'mobile', 'tel', 'cell', 'contactnumber', 'mobileno', 'primarymobileno'],
-    address: ['address', 'addr', 'residence', 'location'],
-    issued: ['issue', 'issued', 'issued on', 'issue date'],
-    valid: ['valid', 'valid up to', 'valid upto', 'expiry', 'expiry date', 'valid till'],
-    emergency: ['emergency', 'emergency contact', 'emergency no', 'alt contact', 'emergencycontact', 'emergencyno', 'emergencycontactnumber'],
-    orgName: ['organization', 'company', 'institute', 'school'],
-    orgAddress: ['org address', 'company address'],
-    orgPhone: ['org phone', 'company phone'],
-    orgEmail: ['org email', 'company email'],
-    orgWebsite: ['org website', 'company website'],
-    orgTagline: ['tagline', 'subtitle'],
-    orgEmergency: ['org emergency'],
-    custom1: ['custom1', 'field1', 'extra1'],
-    custom2: ['custom2', 'field2', 'extra2'],
-    custom3: ['custom3', 'field3', 'extra3'],
-    photo: ['photo', 'image', 'picture', 'path', 'avatar', 'pic'],
-    static: [],
-  };
+  // Order more specific fields (org*, emergency) BEFORE generic ones (name, phone, address, contact)
+  const fieldPatterns: Array<[DataField, string[]]> = [
+    ['orgAddress', ['org address', 'company address', 'organization address', 'school address', 'institute address']],
+    ['orgPhone', ['org phone', 'company phone', 'organization phone', 'school phone', 'office phone']],
+    ['orgEmail', ['org email', 'company email', 'organization email', 'office email']],
+    ['orgWebsite', ['org website', 'company website', 'organization website', 'website', 'web url']],
+    ['orgTagline', ['tagline', 'subtitle', 'motto']],
+    ['orgEmergency', ['org emergency', 'company emergency', 'school emergency']],
+    ['orgName', ['organization', 'company name', 'company', 'institute name', 'institute', 'school name', 'school']],
+    ['emergency', ['emergency contact', 'emergency no', 'emergency number', 'emergency phone', 'emergencycontact', 'emergencyno', 'emergencycontactnumber', 'alt contact', 'emergency']],
+    ['dob', ['date of birth', 'birth date', 'birthdate', 'dateofbirth', 'd.o.b', 'dob']],
+    ['blood', ['blood group', 'bld grp', 'bloodgroup', 'blood']],
+    ['issued', ['issued on', 'issue date', 'issued', 'issue']],
+    ['valid', ['valid up to', 'valid upto', 'valid till', 'expiry date', 'expiry', 'valid until', 'valid']],
+    ['photo', ['photo', 'image', 'picture', 'avatar', 'pic', 'img url', 'photourl']],
+    ['custom1', ['custom1', 'field1', 'extra1']],
+    ['custom2', ['custom2', 'field2', 'extra2']],
+    ['custom3', ['custom3', 'field3', 'extra3']],
+    ['code', ['emp code', 'employee code', 'roll no', 'rollno', 'roll number', 'rollnumber', 'employeeid', 'studentid', 'admissionnumber', 'registration', 'id no', 'id_no', 'idno', 'code', 'id']],
+    ['role', ['designation', 'designations', 'department', 'position', 'role', 'class', 'post', 'title']],
+    ['contact', ['contact no', 'contact number', 'contactnumber', 'primarymobileno', 'mobileno', 'contact', 'phone', 'mobile', 'tel', 'cell']],
+    ['address', ['residential address', 'permanent address', 'address', 'addr', 'residence', 'location']],
+    ['name', ['full name', 'employee name', 'student name', 'first name', 'employeename', 'studentname', 'name']],
+  ];
+
+  const usedFields = new Set<DataField>();
   headers.forEach((header) => {
     const h = header.toLowerCase().trim();
+    if (!h) return;
     const parts = h.split('.');
     const lastPart = parts[parts.length - 1];
 
-    for (const [field, patterns] of Object.entries(fieldPatterns)) {
+    for (const [field, patterns] of fieldPatterns) {
+      if (usedFields.has(field)) continue;
       if (patterns.some((p) => {
-        if (p === 'id') {
-          return lastPart === 'id' || lastPart === 'id_no' || lastPart === 'idno';
+        if (p === 'id' || p === 'dob' || p === 'tel') {
+          return new RegExp(`(^|[^a-z0-9])${p}([^a-z0-9]|$)`).test(lastPart);
         }
         return lastPart.includes(p);
       })) {
-        suggestions.push({ excelColumn: header, field: field as DataField });
+        suggestions.push({ excelColumn: header, field });
+        usedFields.add(field);
         break;
       }
     }
@@ -655,12 +751,17 @@ export async function syncStoreWithFirestore(userId: string | null) {
 
     if (remoteData) {
       // User has existing cloud data: Load ONLY this specific user's cloud data
-      const mergedOrg = remoteData.organization || defaultOrg;
+      const mergedOrg: Organization = { ...defaultOrg, ...(remoteData.organization || {}) };
+      const localState = useAppStore.getState();
+      const hasLocalCards = Array.isArray(localState.cardDataList) && localState.cardDataList.length > 0 && localState.cardDataList[0]?.code !== 'DEMO-001';
       const mergedCards = (Array.isArray(remoteData.cardDataList) && remoteData.cardDataList.length > 0)
         ? remoteData.cardDataList
-        : [defaultCardData];
-      const mergedActiveTemplateId = remoteData.activeTemplateId || mergedTemplates[0]?.id || null;
-      const mergedHasSetup = typeof remoteData.hasSetup === 'boolean' ? remoteData.hasSetup : (!!mergedOrg.name);
+        : (hasLocalCards ? localState.cardDataList : [defaultCardData]);
+      const remoteActiveId = typeof remoteData.activeTemplateId === 'string' ? remoteData.activeTemplateId : null;
+      const mergedActiveTemplateId = remoteActiveId && mergedTemplates.some((t) => t.id === remoteActiveId)
+        ? remoteActiveId
+        : (mergedTemplates[0]?.id || null);
+      const mergedHasSetup = typeof remoteData.hasSetup === 'boolean' ? remoteData.hasSetup : Boolean(mergedOrg.name);
       const mergedColumnMappings = Array.isArray(remoteData.columnMappings) ? remoteData.columnMappings : [];
       const mergedThemeColor = remoteData.themeColor || '#4165b4';
       const mergedThemeGrad = remoteData.themeGradientColor || '#4165b4';
@@ -677,13 +778,13 @@ export async function syncStoreWithFirestore(userId: string | null) {
         themeGradientColor: mergedThemeGrad,
         darkMode: mergedDarkMode,
       });
-
-      // Save sync state back to cloud
-      await saveFullStateToFirestore(userId);
     } else {
       // First time login on this account: Check if local IndexedDB for this user has custom data
       const localState = useAppStore.getState();
-      const isLocalCardsCustom = localState.cardDataList.length > 0 && localState.cardDataList[0].code !== 'DEMO-001';
+      const isLocalCardsCustom =
+        Array.isArray(localState.cardDataList) &&
+        localState.cardDataList.length > 0 &&
+        localState.cardDataList[0]?.code !== 'DEMO-001';
 
       if (!isLocalCardsCustom && !localState.organization.name) {
         // Clean initial state for new user
@@ -775,12 +876,15 @@ export async function exportAutoProjectBackup(userId: string, email?: string) {
 }
 
 export async function switchStoreUser(userId: string | null) {
+  // Always cancel any pending debounced write before resetting or switching users
+  debouncedSaveFullStateToFirestore.cancel();
+
   // If signing out from a previous user, save state and export automatic JSON backup ONLY IF data changed
   const currentUserId = auth.currentUser?.uid;
   const currentEmail = auth.currentUser?.email || undefined;
-  
+
   if (currentUserId && !userId) {
-    saveFullStateToFirestore(currentUserId).catch(() => {});
+    await saveFullStateToFirestore(currentUserId).catch(() => {});
     if (sessionIsDirty) {
       exportAutoProjectBackup(currentUserId, currentEmail).catch(() => {});
       sessionIsDirty = false;

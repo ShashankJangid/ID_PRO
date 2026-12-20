@@ -1,76 +1,183 @@
 import assert from 'node:assert';
 import test from 'node:test';
+import { encodeCode128B } from '../src/lib/barcode.ts';
+import {
+  sanitizeFilename,
+  normalizeHexColor,
+  hexToHSL,
+  parseLineHeightMultiplier,
+  parseSpreadsheetDate,
+  createId,
+} from '../src/lib/format-utils.ts';
+import {
+  isLocalOrPrivateHost,
+  validateTargetUrl,
+  resetDomainDecisions,
+} from '../src/lib/network-utils.ts';
+import {
+  autoFitTemplate,
+  rescaleElements,
+  getStandardDimensions,
+} from '../src/lib/templateAutoFit.ts';
+import { builtInTemplates } from '../src/templates/built-in.ts';
+import {
+  EXPORT_GOOGLE_FONTS_HREF,
+  computeObjectFitRect,
+  shouldRasterizeObjectFit,
+  normalizePrimaryFontFamily,
+  extractTemplateFonts,
+} from '../src/lib/export-utils.ts';
+import fs from 'node:fs';
 
-// Standard CR80 Card Dimensions
-const MOCK_TEMPLATE_PORTRAIT = {
-  id: 'test_portrait',
-  name: 'Test Portrait ID',
-  cardWidth: 638,
-  cardHeight: 1010,
-};
-
-const MOCK_TEMPLATE_LANDSCAPE = {
-  id: 'test_landscape',
-  name: 'Test Landscape ID',
-  cardWidth: 1010,
-  cardHeight: 638,
-};
-
-test('Export Canvas Dimensions Match Template Card Dimensions (Compressed quality: 2x)', () => {
-  const scale = 2; // compressed quality multiplier
-  const canvasWidth = MOCK_TEMPLATE_PORTRAIT.cardWidth * scale;
-  const canvasHeight = MOCK_TEMPLATE_PORTRAIT.cardHeight * scale;
-
-  assert.strictEqual(canvasWidth, 1276);
-  assert.strictEqual(canvasHeight, 2020);
-  assert.strictEqual(canvasWidth / canvasHeight, MOCK_TEMPLATE_PORTRAIT.cardWidth / MOCK_TEMPLATE_PORTRAIT.cardHeight);
+test('All built-in templates specify dpi: 300 so PDF exports match CR80 card size', () => {
+  assert.ok(builtInTemplates.length >= 13, 'expected at least 13 built-in templates');
+  for (const t of builtInTemplates) {
+    assert.strictEqual(t.dpi, 300, `Template "${t.id}" must specify dpi: 300`);
+    const cardWMm = (t.cardWidth * 25.4) / t.dpi;
+    const cardHMm = (t.cardHeight * 25.4) / t.dpi;
+    const shortMm = Math.min(cardWMm, cardHMm);
+    const longMm = Math.max(cardWMm, cardHMm);
+    assert.ok(shortMm > 53 && shortMm < 55, `CR80 short side out of range for ${t.id}: ${shortMm}`);
+    assert.ok(longMm > 84 && longMm < 87, `CR80 long side out of range for ${t.id}: ${longMm}`);
+  }
 });
 
-test('Export Canvas Dimensions Match Template Card Dimensions (High quality: 3x)', () => {
-  const scale = 3; // high quality multiplier
-  const canvasWidth = MOCK_TEMPLATE_PORTRAIT.cardWidth * scale;
-  const canvasHeight = MOCK_TEMPLATE_PORTRAIT.cardHeight * scale;
-
-  assert.strictEqual(canvasWidth, 1914);
-  assert.strictEqual(canvasHeight, 3030);
-  assert.strictEqual(canvasWidth / canvasHeight, MOCK_TEMPLATE_PORTRAIT.cardWidth / MOCK_TEMPLATE_PORTRAIT.cardHeight);
+test('Built-in templates preserve lineHeight when passed to txt()', () => {
+  const withLineHeight = builtInTemplates
+    .flatMap((t) => [...t.frontElements, ...t.backElements])
+    .filter((el) => el.type === 'text' && el.style?.lineHeight !== undefined);
+  assert.ok(withLineHeight.length > 0, 'expected built-in templates with explicit lineHeight');
 });
 
-test('Landscape Card Export Canvas Dimensions Assertion', () => {
-  const scale = 3;
-  const canvasWidth = MOCK_TEMPLATE_LANDSCAPE.cardWidth * scale;
-  const canvasHeight = MOCK_TEMPLATE_LANDSCAPE.cardHeight * scale;
-
-  assert.strictEqual(canvasWidth, 3030);
-  assert.strictEqual(canvasHeight, 1914);
-  assert.strictEqual(canvasWidth / canvasHeight, MOCK_TEMPLATE_LANDSCAPE.cardWidth / MOCK_TEMPLATE_LANDSCAPE.cardHeight);
+test('Code 128B barcode encoder produces valid bars with quiet zones and checksum', () => {
+  const encoded = encodeCode128B('IITJ-2025');
+  assert.strictEqual(encoded.text, 'IITJ-2025');
+  assert.ok(encoded.bars.length > 20);
+  // First bar must start after 10-module leading quiet zone
+  assert.strictEqual(encoded.bars[0].x, 10);
+  // Last bar must leave 10-module trailing quiet zone
+  const last = encoded.bars[encoded.bars.length - 1];
+  assert.strictEqual(last.x + last.width + 10, encoded.totalModules);
+  // Empty input falls back safely
+  const fallback = encodeCode128B('');
+  assert.strictEqual(fallback.text, '000000');
 });
 
-test('Iframe document body & html margin reset verification', () => {
-  // Mock element style structure
-  const mockBodyStyle = { margin: '', padding: '' };
-  const mockDocStyle = { margin: '', padding: '' };
-
-  // Apply export iframe layout resets
-  mockBodyStyle.margin = '0';
-  mockBodyStyle.padding = '0';
-  mockDocStyle.margin = '0';
-  mockDocStyle.padding = '0';
-
-  assert.strictEqual(mockBodyStyle.margin, '0');
-  assert.strictEqual(mockBodyStyle.padding, '0');
-  assert.strictEqual(mockDocStyle.margin, '0');
-  assert.strictEqual(mockDocStyle.padding, '0');
+test('templateAutoFit handles zero/invalid dimensions without NaN or Infinity', () => {
+  const sample = {
+    id: 'bad',
+    name: 'Bad',
+    description: '',
+    category: 'custom',
+    cardWidth: 0,
+    cardHeight: 100,
+    frontElements: [{ id: 'e1', type: 'text', label: 'X', x: 10, y: 20, width: 50, height: 20, style: {} }],
+    backElements: [],
+  };
+  const fitted = autoFitTemplate(sample);
+  assert.strictEqual(fitted.frontElements[0].x, 10);
+  const rescaled = rescaleElements(sample.frontElements, 0, 100, 638, 1010);
+  assert.strictEqual(rescaled[0].x, 10);
+  assert.deepStrictEqual(getStandardDimensions(1010, 638), { w: 1010, h: 638 });
+  assert.deepStrictEqual(getStandardDimensions(638, 1010), { w: 638, h: 1010 });
 });
 
-test('Export capture container absolute positioning verification', () => {
-  const template = MOCK_TEMPLATE_PORTRAIT;
-  const containerCss = `width:${template.cardWidth}px;height:${template.cardHeight}px;position:absolute;top:0;left:0;margin:0;padding:0;border:none;font-size:0;line-height:0;overflow:hidden;background:#ffffff`;
+test('format-utils: sanitizeFilename, color helpers, lineHeight, createId', () => {
+  assert.strictEqual(sanitizeFilename('A/B:C*D?E"F<G>H|I'), 'A_B_C_D_E_F_G_H_I');
+  assert.strictEqual(sanitizeFilename('   ', 'fallback'), 'fallback');
 
-  assert.ok(containerCss.includes(`width:${template.cardWidth}px`));
-  assert.ok(containerCss.includes(`height:${template.cardHeight}px`));
-  assert.ok(containerCss.includes('top:0'));
-  assert.ok(containerCss.includes('left:0'));
-  assert.ok(containerCss.includes('margin:0'));
-  assert.ok(containerCss.includes('padding:0'));
+  assert.strictEqual(normalizeHexColor('#f0a'), '#ff00aa');
+  assert.strictEqual(normalizeHexColor('invalid', '#123456'), '#123456');
+
+  const hsl = hexToHSL('#fff');
+  assert.deepStrictEqual(hsl, { h: 0, s: 0, l: 100 });
+  const badHsl = hexToHSL('not-a-color');
+  assert.ok(Number.isFinite(badHsl.h) && Number.isFinite(badHsl.s) && Number.isFinite(badHsl.l));
+
+  assert.strictEqual(parseLineHeightMultiplier('140%'), 1.4);
+  assert.strictEqual(parseLineHeightMultiplier('normal', 1.2), 1.2);
+  assert.strictEqual(parseLineHeightMultiplier('invalid', 1.15), 1.15);
+  assert.strictEqual(parseLineHeightMultiplier(1.5), 1.5);
+
+  const id1 = createId('el');
+  const id2 = createId('el');
+  assert.notStrictEqual(id1, id2);
+});
+
+test('parseSpreadsheetDate handles pre-1982 serials, avoids false positives, and parses formats', () => {
+  // 1975-01-01 in Excel serial date (UTC) is 27395 — previously dropped (< 30000)!
+  assert.strictEqual(parseSpreadsheetDate('27395'), '01-01-1975');
+  // Street address starting with 5 digits must NOT be parsed as a date
+  assert.strictEqual(parseSpreadsheetDate('31234 Main Street'), '31234 Main Street');
+  assert.strictEqual(parseSpreadsheetDate('5/6/2025'), '05-06-2025');
+  assert.strictEqual(parseSpreadsheetDate('2025-06-05'), '05-06-2025');
+});
+
+test('network-utils blocks private/local, decimal/hex/octal IPs, IPv4-mapped IPv6, and untrusted hosts', () => {
+  resetDomainDecisions();
+  assert.strictEqual(isLocalOrPrivateHost('localhost'), true);
+  assert.strictEqual(isLocalOrPrivateHost('127.0.0.1'), true);
+  assert.strictEqual(isLocalOrPrivateHost('0177.0.0.1'), true);
+  assert.strictEqual(isLocalOrPrivateHost('2130706433'), true);
+  assert.strictEqual(isLocalOrPrivateHost('0x7f000001'), true);
+  assert.strictEqual(isLocalOrPrivateHost('[::ffff:127.0.0.1]'), true);
+  assert.strictEqual(isLocalOrPrivateHost('169.254.169.254'), true);
+  assert.strictEqual(isLocalOrPrivateHost('printer.local'), true);
+  assert.strictEqual(isLocalOrPrivateHost('example.com'), false);
+
+  assert.throws(() => validateTargetUrl('http://127.0.0.1/secret', { allowPrompt: false }));
+  assert.throws(() => validateTargetUrl('file:///etc/passwd', { allowPrompt: false }));
+  assert.throws(() => validateTargetUrl('https://untrusted.co.uk/img.png', { allowPrompt: false }));
+  assert.doesNotThrow(() => validateTargetUrl('https://api.github.com/users', { allowPrompt: false }));
+});
+
+test('export-utils: computeObjectFitRect and shouldRasterizeObjectFit match CSS object-fit math', () => {
+  // Wide signature image (400x100) inside a square box (100x100)
+  const contain = computeObjectFitRect(400, 100, 100, 100, 'contain');
+  assert.deepStrictEqual(contain, { sx: 0, sy: 0, sw: 400, sh: 100, dx: 0, dy: 37.5, dw: 100, dh: 25 });
+
+  // Tall portrait photo (200x400) inside a square box (100x100)
+  const cover = computeObjectFitRect(200, 400, 100, 100, 'cover');
+  assert.deepStrictEqual(cover, { sx: 0, sy: 100, sw: 200, sh: 200, dx: 0, dy: 0, dw: 100, dh: 100 });
+
+  // Wide landscape photo (400x200) inside a square box (100x100)
+  const coverWide = computeObjectFitRect(400, 200, 100, 100, 'cover');
+  assert.deepStrictEqual(coverWide, { sx: 100, sy: 0, sw: 200, sh: 200, dx: 0, dy: 0, dw: 100, dh: 100 });
+
+  // scale-down behaves like none when smaller than destination
+  const scaleDownSmall = computeObjectFitRect(50, 40, 100, 100, 'scale-down');
+  assert.deepStrictEqual(scaleDownSmall, { sx: 0, sy: 0, sw: 50, sh: 40, dx: 25, dy: 30, dw: 50, dh: 40 });
+
+  // Zero/invalid dimensions return all zeros without NaN
+  const invalid = computeObjectFitRect(0, 100, 100, 100, 'cover');
+  assert.deepStrictEqual(invalid, { sx: 0, sy: 0, sw: 0, sh: 0, dx: 0, dy: 0, dw: 0, dh: 0 });
+
+  assert.strictEqual(shouldRasterizeObjectFit(400, 100, 100, 100, 'contain'), true);
+  assert.strictEqual(shouldRasterizeObjectFit(200, 200, 100, 100, 'cover'), false);
+  assert.strictEqual(shouldRasterizeObjectFit(400, 100, 100, 100, 'fill'), false);
+});
+
+test('export-utils: extractTemplateFonts deduplicates specs and all designer fonts are loaded in index.html & export iframe', () => {
+  assert.strictEqual(normalizePrimaryFontFamily("'Plus Jakarta Sans', sans-serif"), 'Plus Jakarta Sans');
+  const specs = extractTemplateFonts({
+    frontElements: [
+      { type: 'text', style: { fontFamily: "'Plus Jakarta Sans', sans-serif", fontWeight: '700' } },
+      { type: 'text', style: { fontFamily: "'Plus Jakarta Sans', sans-serif", fontWeight: '700' } },
+      { type: 'text', style: { fontFamily: 'monospace', fontWeight: '400' } },
+      { type: 'image', style: {} },
+    ],
+    backElements: [
+      { type: 'text', style: { fontFamily: "'Playfair Display', serif", fontWeight: '600' } },
+    ],
+  });
+  assert.deepStrictEqual(specs, [
+    { family: 'Plus Jakarta Sans', weight: '700' },
+    { family: 'Playfair Display', weight: '600' },
+  ]);
+
+  const indexHtml = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const fontName of ['Inter', 'Plus+Jakarta+Sans', 'DM+Sans', 'Playfair+Display', 'Noto+Sans+Devanagari']) {
+    assert.ok(EXPORT_GOOGLE_FONTS_HREF.includes(fontName), `Missing ${fontName} in EXPORT_GOOGLE_FONTS_HREF`);
+    assert.ok(indexHtml.includes(fontName), `Missing ${fontName} in index.html`);
+  }
 });

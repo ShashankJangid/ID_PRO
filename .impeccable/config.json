@@ -1,0 +1,45 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "src/components/PreviewExport.tsx",
+          "src/card_export_fix.css"
+        ],
+        "createdAt": "2026-12-19T17:30:58.156Z",
+        "reason": "User explicitly standardized the app typography to Inter and Plus Jakarta Sans; export iframe and .card-export-root reset must load Inter to match preview metrics."
+      },
+      {
+        "rule": "border-accent-on-rounded",
+        "value": "*",
+        "files": [
+          "src/components/TemplateGallery.tsx"
+        ],
+        "createdAt": "2026-12-19T17:30:58.184Z",
+        "reason": "Pre-existing active tab underline (rounded-t-xl border-b-2), not a thick card border."
+      },
+      {
+        "rule": "ai-color-palette",
+        "value": "*",
+        "files": [
+          "src/components/TemplateGallery.tsx"
+        ],
+        "createdAt": "2026-12-19T17:30:58.211Z",
+        "reason": "Pre-existing Canva import button gradient; unchanged during bug-fix task."
+      },
+      {
+        "rule": "ai-color-palette",
+        "value": "*",
+        "files": [
+          "src/components/Layout.tsx"
+        ],
+        "createdAt": "2026-12-19T17:30:58.239Z",
+        "reason": "Pre-existing 6px gradient indicator dot on the accent mode toggle; unchanged during bug-fix task."
+      }
+    ]
+  }
+}

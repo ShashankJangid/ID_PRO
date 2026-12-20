@@ -33,7 +33,9 @@ export function rescaleElements(
   dstW: number,
   dstH: number
 ): CardElement[] {
-  if (!elements) return [];
+  if (!elements || !Array.isArray(elements)) return [];
+  if (!Number.isFinite(srcW) || !Number.isFinite(srcH) || srcW <= 0 || srcH <= 0) return elements;
+  if (!Number.isFinite(dstW) || !Number.isFinite(dstH) || dstW <= 0 || dstH <= 0) return elements;
   if (srcW === dstW && srcH === dstH) return elements;
   const sx = dstW / srcW;
   const sy = dstH / srcH;
@@ -41,12 +43,16 @@ export function rescaleElements(
 
   return elements.map((el) => {
     const style = el.style || {};
+    // Use uniform scale for circles/rounded-rects to prevent distortion
+    const isRoundShape = style.shapeType === 'circle' || style.shapeType === 'rounded-rect';
+    const wScale = isRoundShape ? fontScale : sx;
+    const hScale = isRoundShape ? fontScale : sy;
     return {
       ...el,
       x: Math.round((el.x || 0) * sx),
       y: Math.round((el.y || 0) * sy),
-      width: Math.round((el.width || 0) * sx),
-      height: Math.round((el.height || 0) * sy),
+      width: Math.round((el.width || 0) * wScale),
+      height: Math.round((el.height || 0) * hScale),
       style: {
         ...style,
         fontSize: style.fontSize
@@ -68,6 +74,9 @@ export function rescaleElements(
 
 /** Auto-fit a template: if its card dimensions differ from standard, rescale everything */
 export function autoFitTemplate(template: CardTemplate): CardTemplate {
+  if (!Number.isFinite(template.cardWidth) || !Number.isFinite(template.cardHeight) || template.cardWidth <= 0 || template.cardHeight <= 0) {
+    return template;
+  }
   const { w: dstW, h: dstH } = getStandardDimensions(template.cardWidth, template.cardHeight);
 
   if (template.cardWidth === dstW && template.cardHeight === dstH) {

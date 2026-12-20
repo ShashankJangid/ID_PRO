@@ -35,3 +35,19 @@
 #designer-canvas .id-card-render > div {
   overflow: visible;
 }
+
+/* ============================================================
+   html2canvas FontMetrics compatibility with Tailwind Preflight
+   ============================================================
+   html2canvas 1.4.1 measures font baselines by appending a temp
+   <div> containing a <span> + 1x1 transparent probe <img> to
+   document.body. Tailwind Preflight forces img { display: block;
+   height: auto; }, pushing the probe onto a new line and shifting
+   ALL exported text downward in PDF/PNG exports.
+   ============================================================ */
+body > div > img[width="1"][height="1"][src^="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///"] {
+  display: inline !important;
+  width: 1px !important;
+  height: 1px !important;
+  max-width: none !important;
+}

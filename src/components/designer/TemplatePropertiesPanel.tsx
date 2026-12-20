@@ -2,6 +2,7 @@ import React from 'react';
 import { Upload, Trash2, Settings } from 'lucide-react';
 import type { CardTemplate } from '@/types';
 import { readFileAsBase64 } from '@/lib/file-utils';
+import { compressImageDataUrl } from '@/lib/network-utils';
 
 interface TemplatePropertiesPanelProps {
   currentTemplate: CardTemplate;
@@ -14,9 +15,15 @@ export const TemplatePropertiesPanel: React.FC<TemplatePropertiesPanelProps> = (
 }) => {
   const handleBgUpload = async (e: React.ChangeEvent<HTMLInputElement>, side: 'front' | 'back') => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    if (file.size > 10 * 1024 * 1024 || !file.type.startsWith('image/')) {
+      console.error('Invalid background image or exceeds 10MB limit');
+      return;
+    }
     try {
-      const base64 = await readFileAsBase64(file);
+      const raw = await readFileAsBase64(file);
+      const base64 = await compressImageDataUrl(raw, 1200, 0.85);
       const updated = { ...currentTemplate };
       if (side === 'front') {
         updated.backgroundImage = base64;
@@ -107,7 +114,7 @@ export const TemplatePropertiesPanel: React.FC<TemplatePropertiesPanelProps> = (
               <div className="w-9 h-9 bg-gray-500/10 group-hover:bg-emerald-500/20 text-gray-400 group-hover:text-emerald-500 rounded-full flex items-center justify-center transition-all mb-2">
                 <Upload className="w-4 h-4" />
               </div>
-              <span className="text-xs font-semibold text-gray-700 dark:text-gray-250">Upload Image</span>
+              <span className="text-xs font-semibold text-gray-700 dark:text-gray-200">Upload Image</span>
               <span className="text-[10px] text-gray-400 dark:text-gray-500 mt-0.5">Supports PNG, JPG</span>
               <input
                 type="file"
@@ -158,7 +165,7 @@ export const TemplatePropertiesPanel: React.FC<TemplatePropertiesPanelProps> = (
               <div className="w-9 h-9 bg-gray-500/10 group-hover:bg-emerald-500/20 text-gray-400 group-hover:text-emerald-500 rounded-full flex items-center justify-center transition-all mb-2">
                 <Upload className="w-4 h-4" />
               </div>
-              <span className="text-xs font-semibold text-gray-700 dark:text-gray-250">Upload Image</span>
+              <span className="text-xs font-semibold text-gray-700 dark:text-gray-200">Upload Image</span>
               <span className="text-[10px] text-gray-400 dark:text-gray-500 mt-0.5">Supports PNG, JPG</span>
               <input
                 type="file"

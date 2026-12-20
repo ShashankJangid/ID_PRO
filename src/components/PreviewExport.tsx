@@ -18,31 +18,18 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/store';
 import CardRenderer, { getImageUrl } from './CardRenderer';
 import type { CardData, ExportFormat } from '@/types';
-import { imageUrlToBase64 } from './DataImport';
+import { imageUrlToBase64, runWithConcurrency, compressImageDataUrl } from '@/lib/network-utils';
+import { sanitizeFilename } from '@/lib/format-utils';
+import { readFileAsBase64 } from '@/lib/file-utils';
+import {
+  EXPORT_GOOGLE_FONTS_HREF,
+  ensureFontsLoaded,
+  shouldRasterizeObjectFit,
+  rasterizeObjectFitImage,
+  applyLetterSpacingWorkaround,
+} from '@/lib/export-utils';
 
 const CARD_PREVIEW_STYLE = { boxShadow: '0 4px 24px rgba(0,0,0,0.15)', borderRadius: 12 };
-
-// Concurrency-capped runner helper
-async function runWithConcurrency<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let currentIndex = 0;
-
-  async function worker(): Promise<void> {
-    while (currentIndex < items.length) {
-      const index = currentIndex++;
-      const item = items[index];
-      results[index] = await fn(item, index);
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(limit, items.length) }, () => worker());
-  await Promise.all(workers);
-  return results;
-}
 
 // Preload a single image into memory and decode it asynchronously
 const preloadImage = (url: string): Promise<HTMLImageElement> => {
@@ -113,6 +100,8 @@ const PreviewExport: React.FC = () => {
     showToast,
     updateActiveCard,
     setCardDataList,
+    exportFormat,
+    setExportFormat,
   } = useAppStore(
     useShallow((s) => ({
       cardDataList: s.cardDataList,
@@ -123,32 +112,55 @@ const PreviewExport: React.FC = () => {
       showToast: s.showToast,
       updateActiveCard: s.updateActiveCard,
       setCardDataList: s.setCardDataList,
+      exportFormat: s.exportFormat,
+      setExportFormat: s.setExportFormat,
     }))
   );
 
   const [side, setSide] = useState<'front' | 'back'>('front');
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf');
   const [pdfQuality, setPdfQuality] = useState<'compressed' | 'original'>('compressed');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
+  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
+    () => new Set(cardDataList.map((_, i) => i))
+  );
 
-  const [rangeFrom, setRangeFrom] = useState<number | ''>(1);
-  const [rangeTo, setRangeTo] = useState<number | ''>('');
+  const [rangeFrom, setRangeFrom] = useState<number | ''>(cardDataList.length > 0 ? 1 : '');
+  const [rangeTo, setRangeTo] = useState<number | ''>(cardDataList.length);
+  const prevCardCountRef = React.useRef<number>(cardDataList.length);
 
-  // Initialize selected indices to include all cards by default when the card list loads
+  // Preserve user selection across single edits/photo updates; only prune out-of-range indices
+  // or auto-select all when a completely new dataset is loaded (e.g. from empty -> populated).
   useEffect(() => {
-    setSelectedIndices(new Set(cardDataList.map((_, i) => i)));
-    setRangeFrom(cardDataList.length > 0 ? 1 : '');
-    setRangeTo(cardDataList.length);
-  }, [cardDataList]);
+    const prevCount = prevCardCountRef.current;
+    prevCardCountRef.current = cardDataList.length;
+
+    if (prevCount === 0 && cardDataList.length > 0) {
+      setSelectedIndices(new Set(cardDataList.map((_, i) => i)));
+      setRangeFrom(1);
+      setRangeTo(cardDataList.length);
+      return;
+    }
+
+    setSelectedIndices((prev) => {
+      const next = new Set<number>();
+      prev.forEach((idx) => {
+        if (idx >= 0 && idx < cardDataList.length) next.add(idx);
+      });
+      return next;
+    });
+    setRangeTo((prev) => {
+      if (prev === '' || prev > cardDataList.length) return cardDataList.length;
+      return prev;
+    });
+  }, [cardDataList.length]);
 
   const handleRangeChange = (fromVal: number | '', toVal: number | '') => {
     setRangeFrom(fromVal);
     setRangeTo(toVal);
 
-    if (fromVal === '' || toVal === '') return;
+    if (fromVal === '' || toVal === '' || !Number.isFinite(fromVal) || !Number.isFinite(toVal)) return;
     const start = Math.min(fromVal, toVal);
     const end = Math.max(fromVal, toVal);
 
@@ -162,49 +174,50 @@ const PreviewExport: React.FC = () => {
     setSelectedIndices(next);
   };
 
-  // Background self-healing loop: download raw URLs and save them as base64 in the store
+  // Background self-healing loop: quietly cache already-trusted/CORS photo URLs without
+  // popping confirm dialogs, overwriting concurrent edits, or resetting activeCardIndex.
   const failedUrlsRef = React.useRef<Set<string>>(new Set());
+  const healingInFlightRef = React.useRef(false);
   useEffect(() => {
-    const rawPhotoCards = cardDataList.filter(
-      (c) =>
-        c.photo &&
-        (c.photo.startsWith('http://') || c.photo.startsWith('https://') || c.photo.startsWith('//')) &&
-        !failedUrlsRef.current.has(c.photo)
-    );
-    if (rawPhotoCards.length === 0) return;
+    if (healingInFlightRef.current) return;
+    const rawPhotoTargets = cardDataList
+      .map((c, idx) => ({ idx, photo: c.photo }))
+      .filter(
+        (item): item is { idx: number; photo: string } =>
+          Boolean(item.photo) &&
+          (item.photo!.startsWith('http://') || item.photo!.startsWith('https://') || item.photo!.startsWith('//')) &&
+          !failedUrlsRef.current.has(item.photo!)
+      );
+    if (rawPhotoTargets.length === 0) return;
 
     let active = true;
+    healingInFlightRef.current = true;
     const processPhotos = async () => {
-      const updatedList = [...cardDataList];
-      let changed = false;
-
-      for (let i = 0; i < updatedList.length; i++) {
-        if (!active) return;
-        const card = updatedList[i];
-        if (
-          card.photo &&
-          (card.photo.startsWith('http://') || card.photo.startsWith('https://') || card.photo.startsWith('//')) &&
-          !failedUrlsRef.current.has(card.photo)
-        ) {
-          const normalized = card.photo.startsWith('//') ? `https:${card.photo}` : card.photo;
+      try {
+        for (const target of rawPhotoTargets) {
+          if (!active) return;
+          const normalized = target.photo.startsWith('//') ? `https:${target.photo}` : target.photo;
           try {
-            const b64 = await imageUrlToBase64(normalized);
-            if (b64 !== card.photo) {
-              updatedList[i] = { ...card, photo: b64 };
-              changed = true;
+            const b64 = await imageUrlToBase64(normalized, { allowPrompt: false, compress: true });
+            if (!active) return;
+            if (b64 && b64 !== target.photo) {
+              // Patch ONLY the matching card in current state so concurrent edits/activeCardIndex stay intact
+              useAppStore.setState((state) => {
+                const idx = state.cardDataList.findIndex((c) => c.photo === target.photo);
+                if (idx === -1) return {};
+                const nextList = [...state.cardDataList];
+                nextList[idx] = { ...nextList[idx], photo: b64 };
+                return { cardDataList: nextList };
+              });
             } else {
-              // Direct and proxy failed, add to failed list to skip retrying
-              failedUrlsRef.current.add(card.photo);
+              failedUrlsRef.current.add(target.photo);
             }
-          } catch (e) {
-            console.error('Failed to convert photo in background:', e);
-            failedUrlsRef.current.add(card.photo);
+          } catch {
+            failedUrlsRef.current.add(target.photo);
           }
         }
-      }
-
-      if (changed && active) {
-        setCardDataList(updatedList);
+      } finally {
+        healingInFlightRef.current = false;
       }
     };
 
@@ -212,10 +225,14 @@ const PreviewExport: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [cardDataList, setCardDataList]);
+  }, [cardDataList]);
 
   const template = getActiveTemplate();
-  const activeCard = cardDataList[activeCardIndex];
+  const safeActiveIndex = cardDataList.length > 0 ? Math.min(activeCardIndex, cardDataList.length - 1) : 0;
+  const activeCard = cardDataList[safeActiveIndex];
+  const hasBackContent = Boolean(
+    template && ((template.backElements && template.backElements.length > 0) || template.backgroundImageBack)
+  );
 
   const toggleSelect = (i: number) => {
     setSelectedIndices((prev) => {
@@ -229,29 +246,26 @@ const PreviewExport: React.FC = () => {
     });
   };
 
-  const filteredCards = searchQuery
-    ? cardDataList.filter(
-        (c) =>
-          c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          c.code.toLowerCase().includes(searchQuery.toLowerCase())
-      )
-    : cardDataList;
+  const normalizedQuery = searchQuery.toLowerCase();
+  const filteredEntries = cardDataList
+    .map((card, originalIdx) => ({ card, originalIdx }))
+    .filter(({ card }) =>
+      !normalizedQuery ||
+      (card.name || '').toLowerCase().includes(normalizedQuery) ||
+      (card.code || '').toLowerCase().includes(normalizedQuery)
+    );
 
-  const isAllFilteredSelected = filteredCards.length > 0 && filteredCards.every((card) => {
-    const idx = cardDataList.indexOf(card);
-    return selectedIndices.has(idx);
-  });
+  const isAllFilteredSelected =
+    filteredEntries.length > 0 && filteredEntries.every(({ originalIdx }) => selectedIndices.has(originalIdx));
+  const selectedCount = cardDataList.reduce((acc, _, idx) => acc + (selectedIndices.has(idx) ? 1 : 0), 0);
 
   const toggleSelectAllFiltered = () => {
     setSelectedIndices((prev) => {
       const next = new Set(prev);
-      const filteredIndices = filteredCards.map((card) => cardDataList.indexOf(card));
       if (isAllFilteredSelected) {
-        // Deselect all filtered
-        filteredIndices.forEach((idx) => next.delete(idx));
+        filteredEntries.forEach(({ originalIdx }) => next.delete(originalIdx));
       } else {
-        // Select all filtered
-        filteredIndices.forEach((idx) => next.add(idx));
+        filteredEntries.forEach(({ originalIdx }) => next.add(originalIdx));
       }
       return next;
     });
@@ -314,7 +328,7 @@ const PreviewExport: React.FC = () => {
           <title>Export</title>
           <link rel="preconnect" href="https://fonts.googleapis.com">
           <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-          <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+          <link href="${EXPORT_GOOGLE_FONTS_HREF}" rel="stylesheet">
           <style>
             * { box-sizing: border-box !important; }
             html, body {
@@ -336,6 +350,20 @@ const PreviewExport: React.FC = () => {
               height: ${template.cardHeight}px !important;
               overflow: hidden !important;
               background: #ffffff !important;
+            }
+            .id-card-render {
+              font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+              -webkit-font-smoothing: antialiased;
+              -moz-osx-font-smoothing: grayscale;
+              font-size: 0;
+              line-height: 0;
+            }
+            .id-card-render, .id-card-render * {
+              box-sizing: border-box !important;
+            }
+            .id-card-render > div, .id-card-render > img {
+              margin: 0 !important;
+              padding: 0;
             }
           </style>
         </head>
@@ -379,7 +407,7 @@ const PreviewExport: React.FC = () => {
           })
         );
         
-        let checks = 0;
+        const startTime = Date.now();
         const checkReady = () => {
           const hasCard = container.querySelector('.id-card-render');
           const imgs = Array.from(container.querySelectorAll('img'));
@@ -387,29 +415,46 @@ const PreviewExport: React.FC = () => {
 
           if (hasCard && allDone) {
             resolve();
-          } else if (checks > 40) { // 400ms max timeout fallback
+          } else if (Date.now() - startTime > 5000) {
             resolve();
           } else {
-            checks++;
-            setTimeout(checkReady, 10);
+            setTimeout(checkReady, 15);
           }
         };
         setTimeout(checkReady, 15);
       });
 
-      // Await fonts ready inside the iframe context
-      if (iframeDoc.fonts) await iframeDoc.fonts.ready;
+      // Ensure every template font is loaded in BOTH the parent document (used by
+      // html2canvas's FontMetrics) and the isolated export iframe document.
+      await Promise.all([
+        ensureFontsLoaded(template, document),
+        ensureFontsLoaded(template, iframeDoc),
+      ]);
 
-      // Await any inner images loading
-      const imgs = Array.from(container.querySelectorAll('img'));
+      // Await any inner images loading & decoding
+      const imgs = Array.from(container.querySelectorAll('img')) as HTMLImageElement[];
       await Promise.all(
         imgs.map(
           (img) =>
             new Promise<void>((res) => {
-              if ((img as HTMLImageElement).complete) res();
+              const finish = () => {
+                if (typeof img.decode === 'function') {
+                  img.decode().then(() => res()).catch(() => res());
+                } else {
+                  res();
+                }
+              };
+              if (img.complete) finish();
               else {
-                (img as HTMLImageElement).onload = () => res();
-                (img as HTMLImageElement).onerror = () => res();
+                const timer = setTimeout(finish, 5000);
+                img.onload = () => {
+                  clearTimeout(timer);
+                  finish();
+                };
+                img.onerror = () => {
+                  clearTimeout(timer);
+                  res();
+                };
               }
             })
         )
@@ -419,13 +464,69 @@ const PreviewExport: React.FC = () => {
       await new Promise((r) => requestAnimationFrame(r));
       await new Promise((r) => requestAnimationFrame(r));
 
+      const exportScale = pdfQuality === 'compressed' ? 2 : 3;
+
+      // html2canvas 1.4.1 ignores CSS `object-fit` and stretches every <img> to fill its box.
+      // Pre-rasterize cover/contain/none/scale-down images onto crisp offscreen canvases so
+      // signatures, logos, and photos keep their exact preview aspect ratio and placement.
+      const iframeWin = iframe.contentWindow;
+      const swappedImgs: HTMLImageElement[] = [];
+      for (const img of imgs) {
+        if (!img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) continue;
+        const computedFit =
+          img.style.objectFit ||
+          (iframeWin ? iframeWin.getComputedStyle(img).objectFit : 'fill') ||
+          'fill';
+        const rect = img.getBoundingClientRect();
+        const dstW = img.clientWidth || rect.width || parseFloat(img.style.width) || 0;
+        const dstH = img.clientHeight || rect.height || parseFloat(img.style.height) || 0;
+        if (!shouldRasterizeObjectFit(img.naturalWidth, img.naturalHeight, dstW, dstH, computedFit)) {
+          continue;
+        }
+        const rasterizedUrl = rasterizeObjectFitImage(
+          img,
+          dstW,
+          dstH,
+          computedFit,
+          exportScale
+        );
+        if (rasterizedUrl) {
+          img.src = rasterizedUrl;
+          img.style.objectFit = 'fill';
+          swappedImgs.push(img);
+        }
+      }
+
+      if (swappedImgs.length > 0) {
+        await Promise.all(
+          swappedImgs.map(
+            (img) =>
+              new Promise<void>((res) => {
+                const finish = () => {
+                  if (typeof img.decode === 'function') {
+                    img.decode().then(() => res()).catch(() => res());
+                  } else {
+                    res();
+                  }
+                };
+                if (img.complete) finish();
+                else {
+                  img.onload = () => finish();
+                  img.onerror = () => res();
+                }
+              })
+          )
+        );
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+
       let canvas: HTMLCanvasElement | undefined;
       try {
         const { default: html2canvas } = await import('html2canvas');
         canvas = await html2canvas(container, {
-          scale: pdfQuality === 'compressed' ? 2 : 3,
+          scale: exportScale,
           useCORS: true,
-          allowTaint: true,
+          allowTaint: false,
           backgroundColor: '#ffffff',
           width: template.cardWidth,
           height: template.cardHeight,
@@ -446,16 +547,9 @@ const PreviewExport: React.FC = () => {
 
             const cardWrapper = clonedDoc.querySelector('.id-card-render') as HTMLElement | null;
             if (cardWrapper) {
-              cardWrapper.style.cssText = `width:${template.cardWidth}px;height:${template.cardHeight}px;position:absolute;top:0;left:0;margin:0;padding:0;border:none;transform:none;transform-origin:top left;overflow:hidden;background:#ffffff;`;
+              cardWrapper.style.cssText = `width:${template.cardWidth}px;height:${template.cardHeight}px;position:absolute;top:0;left:0;margin:0;padding:0;border:none;transform:none;transform-origin:top left;overflow:hidden;background:#ffffff;line-height:normal;font-size:initial;`;
+              applyLetterSpacingWorkaround(cardWrapper, clonedDoc);
             }
-
-            const textElements = clonedDoc.querySelectorAll('[data-element-type="text"]');
-            textElements.forEach((el) => {
-              const htmlEl = el as HTMLElement;
-              htmlEl.style.lineHeight = '1.15';
-              htmlEl.style.marginTop = '0px';
-              htmlEl.style.paddingTop = '0px';
-            });
           },
         });
       } finally {
@@ -473,11 +567,11 @@ const PreviewExport: React.FC = () => {
     if (!activeCard || !template) return;
     setExporting(true);
     setExportProgress(0);
-    const { jsPDF } = await import('jspdf');
 
     try {
-      // 1. Await fonts ready once globally
-      if (document.fonts) await document.fonts.ready;
+      const { jsPDF } = await import('jspdf');
+      // 1. Await all template fonts ready once globally
+      await ensureFontsLoaded(template, document);
 
       // 2. Preload assets
       await preloadStaticAssets(template, organization);
@@ -496,17 +590,17 @@ const PreviewExport: React.FC = () => {
         }
 
         const { cardW, cardH } = getPdfDimensions();
-        const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [cardW, cardH] });
+        const pdf = new jsPDF({ orientation: cardW > cardH ? 'landscape' : 'portrait', unit: 'mm', format: [cardW, cardH] });
         
         const frontDataUrl = isCompressed ? frontCanvas.toDataURL('image/jpeg', 0.82) : frontCanvas.toDataURL('image/png');
         pdf.addImage(frontDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
         
         if (hasBackSide && backCanvas) {
-          pdf.addPage([cardW, cardH], 'portrait');
+          pdf.addPage([cardW, cardH], cardW > cardH ? 'landscape' : 'portrait');
           const backDataUrl = isCompressed ? backCanvas.toDataURL('image/jpeg', 0.82) : backCanvas.toDataURL('image/png');
           pdf.addImage(backDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
         }
-        pdf.save(`${activeCard.code || 'id_card'}.pdf`);
+        pdf.save(`${sanitizeFilename(activeCard.code, 'id_card')}.pdf`);
       } else if (format === 'png') {
         const frontCanvas = await captureCard(activeCard, 'front');
         setExportProgress(50);
@@ -516,18 +610,22 @@ const PreviewExport: React.FC = () => {
           setExportProgress(80);
         }
 
+        const safeCode = sanitizeFilename(activeCard.code, 'id_card');
         const link = document.createElement('a');
-        link.download = `${activeCard.code || 'id_card'}_front.png`;
+        link.download = `${safeCode}_front.png`;
         link.href = frontCanvas.toDataURL('image/png');
+        document.body.appendChild(link);
         link.click();
+        document.body.removeChild(link);
 
         if (hasBackSide && backCanvas) {
-          setTimeout(() => {
-            const link2 = document.createElement('a');
-            link2.download = `${activeCard.code || 'id_card'}_back.png`;
-            link2.href = backCanvas!.toDataURL('image/png');
-            link2.click();
-          }, 100);
+          await new Promise((r) => setTimeout(r, 500));
+          const link2 = document.createElement('a');
+          link2.download = `${safeCode}_back.png`;
+          link2.href = backCanvas!.toDataURL('image/png');
+          document.body.appendChild(link2);
+          link2.click();
+          document.body.removeChild(link2);
         }
       } else if (format === 'print') {
         const frontCanvas = await captureCard(activeCard, 'front');
@@ -539,21 +637,28 @@ const PreviewExport: React.FC = () => {
         }
 
         const { cardW, cardH } = getPdfDimensions();
-        const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [cardW, cardH] });
+        const pdf = new jsPDF({ orientation: cardW > cardH ? 'landscape' : 'portrait', unit: 'mm', format: [cardW, cardH] });
         
         const frontDataUrl = isCompressed ? frontCanvas.toDataURL('image/jpeg', 0.82) : frontCanvas.toDataURL('image/png');
         pdf.addImage(frontDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
         
         if (hasBackSide && backCanvas) {
-          pdf.addPage([cardW, cardH], 'portrait');
+          pdf.addPage([cardW, cardH], cardW > cardH ? 'landscape' : 'portrait');
           const backDataUrl = isCompressed ? backCanvas.toDataURL('image/jpeg', 0.82) : backCanvas.toDataURL('image/png');
           pdf.addImage(backDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
         }
-        pdf.autoPrint();
         const blob = pdf.output('blob');
         const url = URL.createObjectURL(blob);
-        window.open(url, '_blank');
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        const printFrame = document.createElement('iframe');
+        printFrame.style.cssText = 'position:fixed;top:-10000px;left:-10000px;width:1px;height:1px;';
+        document.body.appendChild(printFrame);
+        printFrame.src = url;
+        printFrame.onload = () => {
+          setTimeout(() => {
+            try { printFrame.contentWindow?.print(); } catch (_) { window.open(url, '_blank'); }
+            setTimeout(() => { printFrame.parentNode?.removeChild(printFrame); URL.revokeObjectURL(url); }, 60000);
+          }, 500);
+        };
       }
 
       setExportProgress(100);
@@ -582,8 +687,8 @@ const PreviewExport: React.FC = () => {
     setExportProgress(0);
 
     try {
-      // 1. Await fonts ready once globally
-      if (document.fonts) await document.fonts.ready;
+      // 1. Await all template fonts ready once globally
+      await ensureFontsLoaded(template, document);
 
       // 2. Preload assets
       await preloadStaticAssets(template, organization);
@@ -626,7 +731,7 @@ const PreviewExport: React.FC = () => {
           // Download PDFs one-by-one
           for (let i = 0; i < cardsToExport.length; i++) {
             const card = cardsToExport[i];
-            const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [cardW, cardH] });
+            const pdf = new jsPDF({ orientation: cardW > cardH ? 'landscape' : 'portrait', unit: 'mm', format: [cardW, cardH] });
 
             if (hasBackSide) {
               const frontCanvas = taskResults[i * 2].canvas;
@@ -636,7 +741,7 @@ const PreviewExport: React.FC = () => {
               const backDataUrl = isCompressed ? backCanvas.toDataURL('image/jpeg', 0.82) : backCanvas.toDataURL('image/png');
               
               pdf.addImage(frontDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
-              pdf.addPage([cardW, cardH], 'portrait');
+              pdf.addPage([cardW, cardH], cardW > cardH ? 'landscape' : 'portrait');
               pdf.addImage(backDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
             } else {
               const frontCanvas = taskResults[i].canvas;
@@ -644,13 +749,13 @@ const PreviewExport: React.FC = () => {
               pdf.addImage(frontDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
             }
 
-            pdf.save(`${card.code || 'id_card'}_${card.name || i + 1}.pdf`);
+            pdf.save(`${sanitizeFilename(card.code, 'id_card')}_${sanitizeFilename(card.name, String(i + 1))}.pdf`);
             // Small delay to prevent browser throttling/skipping downloads
             await new Promise((r) => setTimeout(r, 150));
           }
         } else {
           // Single PDF
-          const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [cardW, cardH] });
+          const pdf = new jsPDF({ orientation: cardW > cardH ? 'landscape' : 'portrait', unit: 'mm', format: [cardW, cardH] });
 
           if (hasBackSide) {
             for (let i = 0; i < cardsToExport.length; i++) {
@@ -660,9 +765,9 @@ const PreviewExport: React.FC = () => {
               const frontDataUrl = isCompressed ? frontCanvas.toDataURL('image/jpeg', 0.82) : frontCanvas.toDataURL('image/png');
               const backDataUrl = isCompressed ? backCanvas.toDataURL('image/jpeg', 0.82) : backCanvas.toDataURL('image/png');
 
-              if (i > 0) pdf.addPage([cardW, cardH], 'portrait');
+              if (i > 0) pdf.addPage([cardW, cardH], cardW > cardH ? 'landscape' : 'portrait');
               pdf.addImage(frontDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
-              pdf.addPage([cardW, cardH], 'portrait');
+              pdf.addPage([cardW, cardH], cardW > cardH ? 'landscape' : 'portrait');
               pdf.addImage(backDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
             }
           } else {
@@ -671,7 +776,7 @@ const PreviewExport: React.FC = () => {
               const frontCanvas = taskResults[i].canvas;
               const frontDataUrl = isCompressed ? frontCanvas.toDataURL('image/jpeg', 0.82) : frontCanvas.toDataURL('image/png');
 
-              if (i > 0) pdf.addPage([cardW, cardH], 'portrait');
+              if (i > 0) pdf.addPage([cardW, cardH], cardW > cardH ? 'landscape' : 'portrait');
               pdf.addImage(frontDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
             }
           }
@@ -683,15 +788,17 @@ const PreviewExport: React.FC = () => {
           const { canvas, side, cardIndex } = taskResults[i];
           const card = cardsToExport[cardIndex];
           const link = document.createElement('a');
-          link.download = `${card.code || 'card'}_${cardIndex + 1}_${side}.png`;
+          link.download = `${sanitizeFilename(card.code, 'card')}_${cardIndex + 1}_${side}.png`;
           link.href = canvas.toDataURL('image/png');
+          document.body.appendChild(link);
           link.click();
+          document.body.removeChild(link);
           // Delay to prevent browser throttling/skipping downloads
-          await new Promise((r) => setTimeout(r, 100));
+          await new Promise((r) => setTimeout(r, 150));
         }
       } else if (format === 'print') {
         const { cardW, cardH } = getPdfDimensions();
-        const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [cardW, cardH] });
+        const pdf = new jsPDF({ orientation: cardW > cardH ? 'landscape' : 'portrait', unit: 'mm', format: [cardW, cardH] });
 
         if (hasBackSide) {
           for (let i = 0; i < cardsToExport.length; i++) {
@@ -701,9 +808,9 @@ const PreviewExport: React.FC = () => {
             const frontDataUrl = isCompressed ? frontCanvas.toDataURL('image/jpeg', 0.82) : frontCanvas.toDataURL('image/png');
             const backDataUrl = isCompressed ? backCanvas.toDataURL('image/jpeg', 0.82) : backCanvas.toDataURL('image/png');
 
-            if (i > 0) pdf.addPage([cardW, cardH], 'portrait');
+            if (i > 0) pdf.addPage([cardW, cardH], cardW > cardH ? 'landscape' : 'portrait');
             pdf.addImage(frontDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
-            pdf.addPage([cardW, cardH], 'portrait');
+            pdf.addPage([cardW, cardH], cardW > cardH ? 'landscape' : 'portrait');
             pdf.addImage(backDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
           }
         } else {
@@ -712,16 +819,23 @@ const PreviewExport: React.FC = () => {
             const frontCanvas = taskResults[i].canvas;
             const frontDataUrl = isCompressed ? frontCanvas.toDataURL('image/jpeg', 0.82) : frontCanvas.toDataURL('image/png');
 
-            if (i > 0) pdf.addPage([cardW, cardH], 'portrait');
+            if (i > 0) pdf.addPage([cardW, cardH], cardW > cardH ? 'landscape' : 'portrait');
             pdf.addImage(frontDataUrl, imgType, 0, 0, cardW, cardH, undefined, isCompressed ? 'FAST' : undefined);
           }
         }
 
-        pdf.autoPrint();
         const blob = pdf.output('blob');
         const url = URL.createObjectURL(blob);
-        window.open(url, '_blank');
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        const printFrame = document.createElement('iframe');
+        printFrame.style.cssText = 'position:fixed;top:-10000px;left:-10000px;width:1px;height:1px;';
+        document.body.appendChild(printFrame);
+        printFrame.src = url;
+        printFrame.onload = () => {
+          setTimeout(() => {
+            try { printFrame.contentWindow?.print(); } catch (_) { window.open(url, '_blank'); }
+            setTimeout(() => { printFrame.parentNode?.removeChild(printFrame); URL.revokeObjectURL(url); }, 60000);
+          }, 500);
+        };
       }
 
       showToast(`Exported ${cardsToExport.length} cards!`, 'success');
@@ -811,8 +925,8 @@ const PreviewExport: React.FC = () => {
   return (
     <div className="flex h-full">
       {/* Left panel - Card list */}
-      <div className="w-64 bg-white border-r border-gray-200 flex flex-col">
-        <div className="p-4 border-b border-gray-100">
+      <div className="w-64 bg-white dark:bg-[hsl(222,47%,7%)] border-r border-gray-200 dark:border-[hsl(222,47%,18%)] flex flex-col">
+        <div className="p-4 border-b border-gray-100 dark:border-[hsl(222,47%,18%)]">
           <div className="relative">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
             <input
@@ -820,18 +934,18 @@ const PreviewExport: React.FC = () => {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search cards..."
-              className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+              className="w-full pl-8 pr-3 py-2 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
             />
           </div>
-          <div className="flex items-center justify-between text-[11px] text-gray-500 mt-2 px-1">
+          <div className="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400 mt-2 px-1">
             <label className="flex items-center gap-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"
-                checked={filteredCards.length > 0 && isAllFilteredSelected}
+                checked={filteredEntries.length > 0 && isAllFilteredSelected}
                 ref={(el) => {
                   if (el) {
-                    const anySelected = filteredCards.some((c) => selectedIndices.has(cardDataList.indexOf(c)));
-                    const allSelected = filteredCards.every((c) => selectedIndices.has(cardDataList.indexOf(c)));
+                    const anySelected = filteredEntries.some(({ originalIdx }) => selectedIndices.has(originalIdx));
+                    const allSelected = filteredEntries.length > 0 && filteredEntries.every(({ originalIdx }) => selectedIndices.has(originalIdx));
                     el.indeterminate = anySelected && !allSelected;
                   }
                 }}
@@ -841,10 +955,10 @@ const PreviewExport: React.FC = () => {
               <span>Select All Matching</span>
             </label>
             <span>
-              {cardDataList.filter((_, idx) => selectedIndices.has(idx)).length} of {cardDataList.length} selected
+              {selectedCount} of {cardDataList.length} selected
             </span>
           </div>
-          <div className="mt-3 border-t border-gray-100 pt-2 space-y-2 text-[10px]">
+          <div className="mt-3 border-t border-gray-100 dark:border-[hsl(222,47%,18%)] pt-2 space-y-2 text-[10px]">
             <div className="flex items-center gap-1.5">
               <span className="text-gray-400 font-medium">From:</span>
               <input
@@ -853,10 +967,11 @@ const PreviewExport: React.FC = () => {
                 max={cardDataList.length}
                 value={rangeFrom}
                 onChange={(e) => {
-                  const val = e.target.value === '' ? '' : parseInt(e.target.value);
+                  const parsed = parseInt(e.target.value, 10);
+                  const val = e.target.value === '' || isNaN(parsed) ? '' : parsed;
                   handleRangeChange(val, rangeTo);
                 }}
-                className="w-12 px-1.5 py-0.5 border border-gray-300 rounded text-center text-[10px] focus:ring-1 focus:ring-emerald-500 outline-none"
+                className="w-12 px-1.5 py-0.5 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-center text-[10px] focus:ring-1 focus:ring-emerald-500 outline-none"
               />
               <span className="text-gray-400 font-medium">Till:</span>
               <input
@@ -865,17 +980,18 @@ const PreviewExport: React.FC = () => {
                 max={cardDataList.length}
                 value={rangeTo}
                 onChange={(e) => {
-                  const val = e.target.value === '' ? '' : parseInt(e.target.value);
+                  const parsed = parseInt(e.target.value, 10);
+                  const val = e.target.value === '' || isNaN(parsed) ? '' : parsed;
                   handleRangeChange(rangeFrom, val);
                 }}
                 placeholder={String(cardDataList.length)}
-                className="w-12 px-1.5 py-0.5 border border-gray-300 rounded text-center text-[10px] focus:ring-1 focus:ring-emerald-500 outline-none"
+                className="w-12 px-1.5 py-0.5 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-center text-[10px] focus:ring-1 focus:ring-emerald-500 outline-none"
               />
               <span className="text-gray-400 font-medium text-right flex-1">(Last: {cardDataList.length})</span>
             </div>
             <button
               onClick={removeSelectedCards}
-              className="w-full py-1 text-center bg-red-50 hover:bg-red-100 text-red-600 rounded border border-red-200 font-medium transition-colors text-[10px]"
+              className="w-full py-1 text-center bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/50 text-red-600 dark:text-red-400 rounded border border-red-200 dark:border-red-900/50 font-medium transition-colors text-[10px]"
               title="Remove selected cards"
             >
               Remove Selected Records
@@ -883,14 +999,13 @@ const PreviewExport: React.FC = () => {
           </div>
         </div>
         <div className="flex-1 overflow-y-auto">
-          {filteredCards.map((card, idx) => {
-            const originalIdx = cardDataList.indexOf(card);
+          {filteredEntries.map(({ card, originalIdx }) => {
             const isSelected = selectedIndices.has(originalIdx);
             return (
               <div
-                key={idx}
-                className={`flex items-center border-b border-gray-50 transition-colors hover:bg-gray-50 group ${
-                  originalIdx === activeCardIndex ? 'bg-emerald-50/60 border-l-4 border-l-emerald-500' : ''
+                key={card.id || `${card.code || 'card'}_${originalIdx}`}
+                className={`flex items-center border-b border-gray-50 dark:border-gray-800/50 transition-colors hover:bg-gray-50 dark:hover:bg-white/5 group ${
+                  originalIdx === safeActiveIndex ? 'bg-emerald-50/60 dark:bg-emerald-950/20 border-l-4 border-l-emerald-500' : ''
                 }`}
               >
                 <div className="pl-3 pr-2 flex items-center">
@@ -905,9 +1020,9 @@ const PreviewExport: React.FC = () => {
                   onClick={() => setActiveCardIndex(originalIdx)}
                   className="flex-1 px-2 py-2.5 text-left outline-none min-w-0"
                 >
-                  <p className="text-sm font-medium text-gray-900 truncate">{card.name}</p>
-                  <p className="text-xs text-gray-500 truncate">
-                    {card.code} • {card.role}
+                  <p className="text-sm font-medium text-gray-900 dark:text-white truncate">{card.name || 'Unnamed'}</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                    {card.code || '—'} • {card.role || '—'}
                   </p>
                 </button>
                 <button
@@ -917,7 +1032,7 @@ const PreviewExport: React.FC = () => {
                       deleteCard(originalIdx);
                     }
                   }}
-                  className="p-1.5 mr-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100"
+                  className="p-1.5 mr-2 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100"
                   title="Remove card"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -929,25 +1044,27 @@ const PreviewExport: React.FC = () => {
       </div>
 
       {/* Center - Card Preview */}
-      <div className="flex-1 bg-gray-100 overflow-auto flex flex-col">
-        <div className="bg-white border-b border-gray-200 px-4 py-2 flex items-center justify-between">
+      <div className="flex-1 bg-gray-100 dark:bg-[hsl(222,47%,5%)] overflow-auto flex flex-col">
+        <div className="bg-white dark:bg-[hsl(222,47%,7%)] border-b border-gray-200 dark:border-[hsl(222,47%,18%)] px-4 py-2 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <span className="text-sm font-semibold text-gray-700">
-              {activeCardIndex + 1} / {cardDataList.length}
+            <span className="text-sm font-semibold text-gray-700 dark:text-gray-200">
+              {safeActiveIndex + 1} / {cardDataList.length}
             </span>
-            <div className="flex bg-gray-100 rounded-lg p-0.5">
+            <div className="flex bg-gray-100 dark:bg-white/10 rounded-lg p-0.5">
               <button
                 onClick={() => setSide('front')}
                 className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
-                  side === 'front' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500'
+                  side === 'front' ? 'bg-white dark:bg-gray-800 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400'
                 }`}
               >
                 Front
               </button>
               <button
                 onClick={() => setSide('back')}
-                className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
-                  side === 'back' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500'
+                disabled={!hasBackContent}
+                title={!hasBackContent ? 'This template has no back side' : undefined}
+                className={`px-3 py-1 rounded-md text-xs font-medium transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+                  side === 'back' ? 'bg-white dark:bg-gray-800 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400'
                 }`}
               >
                 Back
@@ -956,16 +1073,16 @@ const PreviewExport: React.FC = () => {
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setActiveCardIndex(Math.max(0, activeCardIndex - 1))}
-              disabled={activeCardIndex === 0}
-              className="p-1.5 rounded-lg hover:bg-gray-100 disabled:opacity-30 transition-colors"
+              onClick={() => setActiveCardIndex(Math.max(0, safeActiveIndex - 1))}
+              disabled={safeActiveIndex === 0}
+              className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 text-gray-700 dark:text-gray-200 disabled:opacity-30 transition-colors"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
             <button
-              onClick={() => setActiveCardIndex(Math.min(cardDataList.length - 1, activeCardIndex + 1))}
-              disabled={activeCardIndex === cardDataList.length - 1}
-              className="p-1.5 rounded-lg hover:bg-gray-100 disabled:opacity-30 transition-colors"
+              onClick={() => setActiveCardIndex(Math.min(cardDataList.length - 1, safeActiveIndex + 1))}
+              disabled={safeActiveIndex === cardDataList.length - 1}
+              className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 text-gray-700 dark:text-gray-200 disabled:opacity-30 transition-colors"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -1069,26 +1186,26 @@ const PreviewExport: React.FC = () => {
           {cardDataList.length > 1 && (
             <button
               onClick={() => exportAll(exportFormat, false)}
-              disabled={exporting}
-              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 border-2 border-emerald-200 text-emerald-700 rounded-xl text-sm font-semibold hover:bg-emerald-50 disabled:opacity-50 transition-all"
+              disabled={exporting || selectedCount === 0}
+              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 border-2 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 rounded-xl text-sm font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-50 transition-all"
             >
               {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Package className="w-4 h-4" />}
               {exportFormat === 'pdf'
                 ? `Export Selected (${pdfQuality === 'compressed' ? 'Single Small PDF' : 'Single HD PDF'})`
-                : `Export Selected (${cardDataList.filter((_, idx) => selectedIndices.has(idx)).length})`}
+                : `Export Selected (${selectedCount})`}
             </button>
           )}
 
           {cardDataList.length > 1 && exportFormat === 'pdf' && (
             <button
               onClick={() => exportAll('pdf', true)}
-              disabled={exporting}
-              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 border-2 border-emerald-200 text-emerald-700 hover:bg-emerald-50 rounded-xl text-sm font-semibold disabled:opacity-50 transition-all"
+              disabled={exporting || selectedCount === 0}
+              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 border-2 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-xl text-sm font-semibold disabled:opacity-50 transition-all"
             >
               {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
               {pdfQuality === 'compressed'
-                ? `Export Small PDFs One-by-One (${cardDataList.filter((_, idx) => selectedIndices.has(idx)).length})`
-                : `Export HD PDFs One-by-One (${cardDataList.filter((_, idx) => selectedIndices.has(idx)).length})`}
+                ? `Export Small PDFs One-by-One (${selectedCount})`
+                : `Export HD PDFs One-by-One (${selectedCount})`}
             </button>
           )}
         </div>
@@ -1108,8 +1225,8 @@ const PreviewExport: React.FC = () => {
           </div>
         )}
 
-        <div className="mt-6 pt-4 border-t border-gray-200">
-          <h4 className="text-xs font-semibold text-gray-500 uppercase mb-3">Current Card</h4>
+        <div className="mt-6 pt-4 border-t border-gray-200 dark:border-[hsl(222,47%,18%)]">
+          <h4 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase mb-3">Current Card</h4>
           <div className="space-y-2 text-xs">
             {[
               ['Name', activeCard.name],
@@ -1118,28 +1235,28 @@ const PreviewExport: React.FC = () => {
               ['Template', template.name],
             ].map(([label, val]) => (
               <div key={label} className="flex justify-between">
-                <span className="text-gray-500">{label}</span>
-                <span className="font-medium text-gray-900 truncate ml-2 max-w-[140px]">{val}</span>
+                <span className="text-gray-500 dark:text-gray-400">{label}</span>
+                <span className="font-medium text-gray-900 dark:text-white truncate ml-2 max-w-[140px]">{val}</span>
               </div>
             ))}
           </div>
 
           {/* Photo Upload */}
-          <div className="mt-4 pt-4 border-t border-gray-100">
-            <h4 className="text-xs font-semibold text-gray-500 uppercase mb-3">Card Photo</h4>
+          <div className="mt-4 pt-4 border-t border-gray-100 dark:border-[hsl(222,47%,18%)]">
+            <h4 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase mb-3">Card Photo</h4>
             <label className="cursor-pointer block">
-              <div className="w-full h-28 border-2 border-dashed border-gray-300 rounded-xl flex items-center justify-center overflow-hidden bg-gray-50 hover:border-emerald-400 hover:bg-emerald-50 transition-all">
+              <div className="w-full h-28 border-2 border-dashed border-gray-300 dark:border-gray-700 rounded-xl flex items-center justify-center overflow-hidden bg-gray-50 dark:bg-white/5 hover:border-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/20 transition-all">
                 {activeCard.photo ? (
                   <img src={activeCard.photo} alt="Card photo" className="w-full h-full object-cover rounded-xl" />
                 ) : (
                   <div className="text-center px-3">
-                    <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center mx-auto mb-2">
+                    <div className="w-8 h-8 rounded-full bg-gray-200 dark:bg-white/10 flex items-center justify-center mx-auto mb-2">
                       <svg className="w-4 h-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                       </svg>
                     </div>
                     <p className="text-xs text-gray-400 font-medium">Click to upload photo</p>
-                    <p className="text-[10px] text-gray-300 mt-0.5">JPG, PNG supported</p>
+                    <p className="text-[10px] text-gray-400 mt-0.5">JPG, PNG supported · Max 5MB</p>
                   </div>
                 )}
               </div>
@@ -1147,15 +1264,26 @@ const PreviewExport: React.FC = () => {
                 type="file"
                 accept="image/*"
                 className="hidden"
-                onChange={(e) => {
+                onChange={async (e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = '';
                   if (!file) return;
-                  const reader = new FileReader();
-                  reader.onload = () => {
-                    updateActiveCard({ photo: reader.result as string });
+                  if (file.size > 5 * 1024 * 1024) {
+                    showToast('Image must be under 5MB', 'error');
+                    return;
+                  }
+                  if (!file.type.startsWith('image/')) {
+                    showToast('Please select a valid image file', 'error');
+                    return;
+                  }
+                  try {
+                    const raw = await readFileAsBase64(file);
+                    const compressed = await compressImageDataUrl(raw, 600, 0.82);
+                    updateActiveCard({ photo: compressed });
                     showToast('Photo uploaded!', 'success');
-                  };
-                  reader.readAsDataURL(file);
+                  } catch {
+                    showToast('Failed to read image file', 'error');
+                  }
                 }}
               />
             </label>

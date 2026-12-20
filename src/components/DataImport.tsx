@@ -19,50 +19,88 @@ import {
 } from 'lucide-react';
 import { useAppStore, suggestMappings } from '@/store';
 import { readFileAsBase64 } from '@/lib/file-utils';
+import {
+  validateTargetUrl,
+  imageUrlToBase64,
+  compressImageDataUrl,
+  runWithConcurrency,
+} from '@/lib/network-utils';
+import { createId, parseSpreadsheetDate } from '@/lib/format-utils';
+
+export { validateTargetUrl, imageUrlToBase64 };
+
+/** Tokenize a shell-like curl string respecting single quotes, double quotes, and backslash escapes. */
+function tokenizeCurl(input: string): string[] {
+  const normalized = input.replace(/\\\r?\n/g, ' ').trim();
+  const tokens: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < normalized.length) {
+        current += normalized[++i];
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === '\\' && i + 1 < normalized.length) {
+      current += normalized[++i];
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
 
 // Parse a curl command line into a RequestInit and URL
 export function parseCurl(curlString: string): { url: string; options: RequestInit } {
-  // Normalize line continuations and spaces
-  const cleanCmd = curlString.replace(/\\\n/g, ' ').replace(/\s+/g, ' ').trim();
-
-  // Find URL
-  const urlRegex = /(?:https?:\/\/)[^\s'"]+/i;
-  const urlMatch = cleanCmd.match(urlRegex);
-  let url = urlMatch ? urlMatch[0] : '';
-  url = url.replace(/['"\\]+$/, ''); // clean trailing quote/backslash
-
+  const tokens = tokenizeCurl(curlString);
   const headers: Record<string, string> = {};
+  let url = '';
   let method = 'GET';
-  let body: string | undefined = undefined;
+  const bodyParts: string[] = [];
 
-  // Extract headers
-  const headerRegex = /(?:-H|--header)\s+('[^']*'|"[^"]*"|[^\s\\]+)/gi;
-  let match;
-  while ((match = headerRegex.exec(cleanCmd)) !== null) {
-    const rawVal = match[1];
-    const headerVal = rawVal.replace(/^['"]|['"]$/g, '').trim();
-    const colonIdx = headerVal.indexOf(':');
-    if (colonIdx > 0) {
-      const name = headerVal.substring(0, colonIdx).trim();
-      const value = headerVal.substring(colonIdx + 1).trim();
-      headers[name] = value;
-    }
-  }
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (i === 0 && tok.toLowerCase() === 'curl') continue;
 
-  // Extract method
-  const methodRegex = /(?:-X|--request)\s+('[^']*'|"[^"]*"|[^\s\\]+)/i;
-  const methodMatch = cleanCmd.match(methodRegex);
-  if (methodMatch) {
-    method = methodMatch[1].replace(/^['"]|['"]$/g, '').trim().toUpperCase();
-  }
-
-  // Extract body
-  const bodyRegex = /(?:-d|--data|--data-raw|--data-binary)\s+('[^']*'|"[^"]*"|[^\s\\]+)/i;
-  const bodyMatch = cleanCmd.match(bodyRegex);
-  if (bodyMatch) {
-    body = bodyMatch[1].replace(/^['"]|['"]$/g, '').trim();
-    if (method === 'GET') {
-      method = 'POST';
+    if (tok === '--url' && i + 1 < tokens.length) {
+      url = tokens[++i];
+    } else if ((tok === '-H' || tok === '--header') && i + 1 < tokens.length) {
+      const headerVal = tokens[++i];
+      const colonIdx = headerVal.indexOf(':');
+      if (colonIdx > 0) {
+        headers[headerVal.slice(0, colonIdx).trim()] = headerVal.slice(colonIdx + 1).trim();
+      }
+    } else if ((tok === '-X' || tok === '--request') && i + 1 < tokens.length) {
+      method = tokens[++i].trim().toUpperCase();
+    } else if (
+      (tok === '-d' || tok === '--data' || tok === '--data-raw' || tok === '--data-binary' || tok === '--data-urlencode') &&
+      i + 1 < tokens.length
+    ) {
+      bodyParts.push(tokens[++i]);
+      if (method === 'GET') method = 'POST';
+    } else if (tok === '--location' || tok === '-L' || tok === '--compressed' || tok === '-s' || tok === '--silent' || tok === '-k' || tok === '--insecure') {
+      continue;
+    } else if ((tok === '-u' || tok === '--user') && i + 1 < tokens.length) {
+      const creds = tokens[++i];
+      headers['Authorization'] = `Basic ${btoa(creds)}`;
+    } else if (tok.startsWith('-') && i + 1 < tokens.length && !/^https?:\/\//i.test(tokens[i + 1]) && !tokens[i].includes('=')) {
+      // Skip unknown flag taking a value only if it looks like a short/long option? Keep URL detection safe:
+      continue;
+    } else if (!url && /^https?:\/\//i.test(tok)) {
+      url = tok;
     }
   }
 
@@ -71,8 +109,8 @@ export function parseCurl(curlString: string): { url: string; options: RequestIn
     options: {
       method,
       headers,
-      body,
-    }
+      body: bodyParts.length > 0 ? bodyParts.join('&') : undefined,
+    },
   };
 }
 
@@ -164,115 +202,7 @@ export function flattenObject(obj: any, prefix = ''): Record<string, any> {
   return result;
 }
 
-const userApprovedDomains = new Set<string>();
-
-// Sanitize and validate target URL for SSRF protection
-export function validateTargetUrl(urlString: string) {
-  let parsed: URL;
-  try {
-    parsed = new URL(urlString);
-  } catch (e) {
-    throw new Error('The target URL is invalid or not an absolute URL.');
-  }
-
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('URL must use http: or https: protocol.');
-  }
-
-  const hostname = parsed.hostname.toLowerCase();
-  
-  if (!hostname || hostname.trim() === '') {
-    throw new Error('The target URL is invalid or has an empty hostname.');
-  }
-
-  const isLocal =
-    hostname === 'localhost' ||
-    hostname.startsWith('127.') ||
-    hostname === '[::1]' ||
-    hostname === '0.0.0.0' ||
-    hostname === '[::]' ||
-    hostname.startsWith('10.') ||
-    hostname.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname) ||
-    hostname === '169.254.169.254' ||
-    hostname.startsWith('169.254.');
-
-  if (isLocal) {
-    if (!userApprovedDomains.has(hostname)) {
-      const proceed = window.confirm(
-        `Security Notice: The target URL "${urlString}" points to a local or private address. Do you want to trust "${hostname}" for this session?`
-      );
-      if (proceed) {
-        userApprovedDomains.add(hostname);
-      } else {
-        throw new Error('Request cancelled by user due to private IP warning.');
-      }
-    }
-  } else {
-    // Known trusted public endpoints & Cloud Storage / ERP CDNs
-    const trustedDomains = [
-      'jsonplaceholder.typicode.com',
-      'reqres.in',
-      'api.github.com',
-      'amazonaws.com',
-      's3.amazonaws.com',
-      'cloudfront.net',
-      'googleapis.com',
-      'googleusercontent.com',
-      'windows.net',
-      'azureedge.net',
-      'cloudinary.com',
-      'imgix.net',
-      'supabase.co',
-      'onrender.com',
-      'vercel.app',
-    ];
-
-    const isTrusted =
-      trustedDomains.some((d) => hostname === d || hostname.endsWith('.' + d)) ||
-      userApprovedDomains.has(hostname) ||
-      Array.from(userApprovedDomains).some((d) => hostname.endsWith('.' + d));
-
-    if (!isTrusted) {
-      const proceed = window.confirm(
-        `Security Notice: Do you trust external domain "${hostname}" for this session?\n\nClick OK to allow and trust all requests to "${hostname}" for all records in this batch.`
-      );
-      if (proceed) {
-        userApprovedDomains.add(hostname);
-        const parts = hostname.split('.');
-        if (parts.length >= 2) {
-          const rootDomain = parts.slice(-2).join('.');
-          userApprovedDomains.add(rootDomain);
-        }
-      } else {
-        throw new Error('Request cancelled by user due to untrusted domain warning.');
-      }
-    }
-  }
-}
-
-// Download image from URL and convert it to base64 Data URL
-export async function imageUrlToBase64(url: string): Promise<string> {
-  // Validate target URL against SSRF before fetching
-  validateTargetUrl(url);
-
-  // Direct fetch only
-  try {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
-    const blob = await res.blob();
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(reader.result as string);
-      reader.onerror = () => reject(new Error('Failed to read image blob'));
-      reader.readAsDataURL(blob);
-    });
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    console.error('Direct image fetch failed:', errMsg);
-    throw new Error(errMsg);
-  }
-}
+// Network validation & image conversion helpers live in @/lib/network-utils
 
 // Recursively find the first array containing objects in an arbitrary JSON structure
 export function findDataArray(obj: any): any[] | null {
@@ -298,24 +228,37 @@ export function findDataArray(obj: any): any[] | null {
 }
 
 let xlsxLib: any = null;
+let xlsxLoadPromise: Promise<any> | null = null;
 
 async function loadXLSX(): Promise<any> {
   if (xlsxLib) return xlsxLib;
-  return new Promise((resolve, reject) => {
+  if (xlsxLoadPromise) return xlsxLoadPromise;
+  xlsxLoadPromise = new Promise((resolve, reject) => {
     if ((window as any).XLSX) {
       xlsxLib = (window as any).XLSX;
       resolve(xlsxLib);
       return;
     }
     const script = document.createElement('script');
-    script.src = 'https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js';
+    script.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    script.crossOrigin = 'anonymous';
     script.onload = () => {
-      xlsxLib = (window as any).XLSX;
-      resolve(xlsxLib);
+      if ((window as any).XLSX) {
+        xlsxLib = (window as any).XLSX;
+        resolve(xlsxLib);
+      } else {
+        xlsxLoadPromise = null;
+        reject(new Error('XLSX library loaded but global object is missing.'));
+      }
     };
-    script.onerror = reject;
+    script.onerror = (err) => {
+      xlsxLoadPromise = null;
+      script.remove();
+      reject(err);
+    };
     document.head.appendChild(script);
   });
+  return xlsxLoadPromise;
 }
 import type { CardData, DataField } from '@/types';
 
@@ -405,6 +348,7 @@ const DataImport: React.FC = () => {
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     setFileName(file.name);
@@ -422,20 +366,24 @@ const DataImport: React.FC = () => {
     reader.onload = (event) => {
       try {
         const data = event.target?.result;
-        const workbook = XLSX.read(data, { type: 'binary' });
+        const workbook = XLSX.read(data, { type: 'array' });
+        if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+          showToast('File contains no readable sheets', 'error');
+          return;
+        }
         const sheet = workbook.Sheets[workbook.SheetNames[0]];
-        const jsonData = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as string[][];
+        const jsonData = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as unknown[][];
 
-        if (jsonData.length < 2) {
+        if (jsonData.length < 2 || !Array.isArray(jsonData[0])) {
           showToast('File must have at least a header row and one data row', 'error');
           return;
         }
 
-        const hdrs = jsonData[0].map((h) => String(h || '').trim());
+        const hdrs = jsonData[0].map((h) => String(h ?? '').trim());
         const dataRows = jsonData
           .slice(1)
-          .filter((r) => r.some((c) => c !== undefined && c !== null && String(c).trim() !== ''))
-          .map((r) => r.map((c) => String(c || '').trim()));
+          .filter((r) => Array.isArray(r) && r.some((c) => c !== undefined && c !== null && String(c).trim() !== ''))
+          .map((r) => hdrs.map((_, i) => String(r[i] ?? '').trim()));
 
         setHeaders(hdrs);
         setRows(dataRows);
@@ -450,8 +398,9 @@ const DataImport: React.FC = () => {
         showToast('Error parsing file: ' + (err as Error).message, 'error');
       }
     };
+    reader.onerror = () => showToast('Failed to read uploaded file', 'error');
 
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
   // Removed local validateTargetUrl in favor of module-scope validateTargetUrl
@@ -558,6 +507,7 @@ const DataImport: React.FC = () => {
 
   const handleBothExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     let XLSX: any;
@@ -572,20 +522,24 @@ const DataImport: React.FC = () => {
     reader.onload = (event) => {
       try {
         const data = event.target?.result;
-        const workbook = XLSX.read(data, { type: 'binary' });
+        const workbook = XLSX.read(data, { type: 'array' });
+        if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+          showToast('Excel file contains no readable sheets', 'error');
+          return;
+        }
         const sheet = workbook.Sheets[workbook.SheetNames[0]];
-        const jsonData = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as string[][];
+        const jsonData = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as unknown[][];
 
-        if (jsonData.length < 2) {
+        if (jsonData.length < 2 || !Array.isArray(jsonData[0])) {
           showToast('Excel file must have at least a header row and one data row', 'error');
           return;
         }
 
-        const hdrs = jsonData[0].map((h) => String(h || '').trim());
+        const hdrs = jsonData[0].map((h) => String(h ?? '').trim());
         const dataRows = jsonData
           .slice(1)
-          .filter((r) => r.some((c) => c !== undefined && c !== null && String(c).trim() !== ''))
-          .map((r) => r.map((c) => String(c || '').trim()));
+          .filter((r) => Array.isArray(r) && r.some((c) => c !== undefined && c !== null && String(c).trim() !== ''))
+          .map((r) => hdrs.map((_, i) => String(r[i] ?? '').trim()));
 
         setExcelHeaders(hdrs);
         setExcelRows(dataRows);
@@ -598,7 +552,8 @@ const DataImport: React.FC = () => {
         showToast('Error parsing Excel: ' + (err as Error).message, 'error');
       }
     };
-    reader.readAsBinaryString(file);
+    reader.onerror = () => showToast('Failed to read Excel file', 'error');
+    reader.readAsArrayBuffer(file);
   };
 
   const handleBothFetchERP = async () => {
@@ -757,32 +712,7 @@ const DataImport: React.FC = () => {
       return;
     }
 
-    const parseDate = (val: string): string => {
-      if (!val) return '';
-      const num = parseFloat(val);
-      if (!isNaN(num) && num > 30000 && num < 50000) {
-        const epoch = new Date(1899, 11, 30);
-        const d = new Date(epoch.getTime() + num * 24 * 60 * 60 * 1000);
-        return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
-      }
-      if (val.includes('T') && val.endsWith('Z')) {
-        const date = new Date(val);
-        if (!isNaN(date.getTime())) {
-          const istMs = date.getTime() + (5.5 * 60 * 60 * 1000);
-          const istDate = new Date(istMs);
-          const day = String(istDate.getUTCDate()).padStart(2, '0');
-          const month = String(istDate.getUTCMonth() + 1).padStart(2, '0');
-          const year = istDate.getUTCFullYear();
-          return `${day}-${month}-${year}`;
-        }
-      }
-      if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(val)) return val;
-      if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(val)) {
-        const p = val.split('/');
-        return `${p[0].padStart(2, '0')}-${p[1].padStart(2, '0')}-${p[2]}`;
-      }
-      return val;
-    };
+    const parseDate = parseSpreadsheetDate;
 
     const normalizeKey = (val: any): string => {
       if (val === undefined || val === null) return '';
@@ -850,7 +780,7 @@ const DataImport: React.FC = () => {
       const finalName = cardName || `Record ${finalCode}`;
 
       return {
-        id: `card_both_${idx}`,
+        id: createId(`card_both_${idx}`),
         name: finalName,
         role: getValue(erpRow, excelRow, 'role'),
         code: finalCode,
@@ -910,41 +840,10 @@ const DataImport: React.FC = () => {
       return row[idx] || '';
     };
 
-    const parseDate = (val: string): string => {
-      if (!val) return '';
-      // Handle Excel serial dates
-      const num = parseFloat(val);
-      if (!isNaN(num) && num > 30000 && num < 50000) {
-        const epoch = new Date(1899, 11, 30);
-        const d = new Date(epoch.getTime() + num * 24 * 60 * 60 * 1000);
-        return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
-      }
-      
-      // Handle ISO UTC timestamps (convert to IST date: UTC + 5:30)
-      if (val.includes('T') && val.endsWith('Z')) {
-        const date = new Date(val);
-        if (!isNaN(date.getTime())) {
-          const istMs = date.getTime() + (5.5 * 60 * 60 * 1000);
-          const istDate = new Date(istMs);
-          const day = String(istDate.getUTCDate()).padStart(2, '0');
-          const month = String(istDate.getUTCMonth() + 1).padStart(2, '0');
-          const year = istDate.getUTCFullYear();
-          return `${day}-${month}-${year}`; // Returns DD-MM-YYYY
-        }
-      }
-
-      // Try DD-MM-YYYY
-      if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(val)) return val;
-      // Try DD/MM/YYYY
-      if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(val)) {
-        const p = val.split('/');
-        return `${p[0].padStart(2, '0')}-${p[1].padStart(2, '0')}-${p[2]}`;
-      }
-      return val;
-    };
+    const parseDate = parseSpreadsheetDate;
 
     const parsed: CardData[] = rows.map((row, idx) => ({
-      id: `card_${idx}`,
+      id: createId(`card_${idx}`),
       name: row[nameIdx] || '',
       role: getValue(row, 'role'),
       code: row[codeIdx] || '',
@@ -991,22 +890,24 @@ const DataImport: React.FC = () => {
       val.startsWith('//') ? `https:${val}` : val;
 
     try {
-      const updatedList = await Promise.all(
-        importedData.map(async (card) => {
-          if (card.photo && isPhotoUrl(card.photo)) {
-            try {
-              const b64 = await imageUrlToBase64(normalisePhotoUrl(card.photo));
-              return { ...card, photo: b64 };
-            } catch {
-              // Photo download failed — keep card but clear the broken URL
-              return { ...card, photo: undefined };
-            }
+      let failedPhotos = 0;
+      const updatedList = await runWithConcurrency(importedData, 5, async (card) => {
+        if (card.photo && isPhotoUrl(card.photo)) {
+          try {
+            const b64 = await imageUrlToBase64(normalisePhotoUrl(card.photo), { compress: true });
+            return { ...card, photo: b64 };
+          } catch {
+            // Preserve the original photo URL so transient errors don't erase data
+            failedPhotos++;
+            return card;
           }
-          return card;
-        })
-      );
+        }
+        return card;
+      });
 
+      useAppStore.getState().setColumnMappings(columnMappings);
       setCardDataList(updatedList);
+      setImportedData([]);
       setStep('upload');
       setFileName('');
       setHeaders([]);
@@ -1018,7 +919,11 @@ const DataImport: React.FC = () => {
       setErpJoinKey('');
       setExcelJoinKey('');
       setBothMappings({} as any);
-      showToast(`Successfully imported ${updatedList.length} records!`, 'success');
+      if (failedPhotos > 0) {
+        showToast(`Imported ${updatedList.length} records (${failedPhotos} photo URL(s) could not be embedded and were kept as links).`, 'info');
+      } else {
+        showToast(`Successfully imported ${updatedList.length} records!`, 'success');
+      }
     } catch (err: any) {
       showToast('Error during import: ' + err.message, 'error');
     } finally {
@@ -1080,12 +985,17 @@ const DataImport: React.FC = () => {
       });
 
     for (const file of Array.from(files)) {
+      if (file.size > 5 * 1024 * 1024 || !file.type.startsWith('image/')) {
+        unmatched.push(`${file.name} (skipped: invalid or >5MB)`);
+        continue;
+      }
       // Strip extension from filename
       const nameWithoutExt = file.name.replace(/\.[^/.]+$/, '').trim().toLowerCase();
       const idx = codeMap.get(nameWithoutExt);
       if (idx !== undefined) {
         try {
-          const b64 = await toBase64(file);
+          const rawB64 = await toBase64(file);
+          const b64 = await compressImageDataUrl(rawB64, 600, 0.82);
           updatedList[idx] = { ...updatedList[idx], photo: b64 };
           matched++;
         } catch {
@@ -1106,7 +1016,7 @@ const DataImport: React.FC = () => {
   // ── ERP Photo Fetch via cURL / URL Link ──
   const [showErpPhotoModal, setShowErpPhotoModal] = useState(false);
   const [erpFetchMode, setErpFetchMode] = useState<'existing_urls' | 'url_pattern'>('existing_urls');
-  const [erpPhotoUrlPattern, setErpPhotoUrlPattern] = useState('https://aws-sfs.s3.ap-south-1.amazonaws.com/dpsindp/{code}.jpeg');
+  const [erpPhotoUrlPattern, setErpPhotoUrlPattern] = useState('');
   const [erpPhotoProgress, setErpPhotoProgress] = useState<{ current: number; total: number; matched: number } | null>(null);
   const [erpPhotoLoading, setErpPhotoLoading] = useState(false);
 
@@ -1118,13 +1028,13 @@ const DataImport: React.FC = () => {
 
     setErpPhotoLoading(true);
     let matchedCount = 0;
-    const updatedList = [...cardDataList];
-    const total = updatedList.length;
+    let completedCount = 0;
+    const total = cardDataList.length;
 
     setErpPhotoProgress({ current: 0, total, matched: 0 });
 
-    for (let i = 0; i < updatedList.length; i++) {
-      const card = { ...updatedList[i] };
+    const updatedList = await runWithConcurrency(cardDataList, 4, async (origCard) => {
+      const card = { ...origCard };
       let photoUrl = '';
 
       if (erpFetchMode === 'url_pattern' && erpPhotoUrlPattern.trim()) {
@@ -1139,7 +1049,7 @@ const DataImport: React.FC = () => {
 
       if (photoUrl && (photoUrl.startsWith('http://') || photoUrl.startsWith('https://'))) {
         try {
-          const base64 = await imageUrlToBase64(photoUrl);
+          const base64 = await imageUrlToBase64(photoUrl, { compress: true });
           card.photo = base64;
           matchedCount++;
         } catch (err) {
@@ -1147,9 +1057,10 @@ const DataImport: React.FC = () => {
         }
       }
 
-      updatedList[i] = card;
-      setErpPhotoProgress({ current: i + 1, total, matched: matchedCount });
-    }
+      completedCount++;
+      setErpPhotoProgress({ current: completedCount, total, matched: matchedCount });
+      return card;
+    });
 
     setCardDataList(updatedList);
     setErpPhotoLoading(false);
@@ -1398,7 +1309,7 @@ const DataImport: React.FC = () => {
                       <p className="text-xs font-semibold text-gray-700 dark:text-white mb-1">
                         {excelRows.length > 0 ? 'Upload Different File' : 'Upload Excel or CSV File'}
                       </p>
-                      <p className="text-[10px] text-gray-400 dark:text-gray-505">
+                      <p className="text-[10px] text-gray-400 dark:text-gray-500">
                         Supports .xlsx, .xls, .csv
                       </p>
                     </div>
@@ -1490,9 +1401,9 @@ const DataImport: React.FC = () => {
           )}
 
           {/* Manual entry */}
-          <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
-            <h3 className="text-sm font-bold text-gray-900 mb-4">Manual Entry</h3>
-            <p className="text-xs text-gray-500 mb-4">Edit the current card data directly:</p>
+          <div className="bg-white dark:bg-[hsl(222,47%,9%)] rounded-xl border border-gray-200 dark:border-[hsl(222,47%,18%)] p-6 shadow-sm">
+            <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4">Manual Entry</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">Edit the current card data directly:</p>
             <div className="flex gap-6 mb-4">
               {/* Photo upload */}
               <div className="flex flex-col items-center gap-2">
@@ -1518,15 +1429,20 @@ const DataImport: React.FC = () => {
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
+                    e.target.value = '';
                     if (!file) return;
                     if (file.size > 5 * 1024 * 1024) {
                       showToast('Image must be under 5MB', 'error');
                       return;
                     }
-                     const base64 = await readFileAsBase64(file);
-                     updateActiveCard({ photo: base64 });
-                     showToast('Photo updated!', 'success');
-                     e.target.value = '';
+                    try {
+                      const raw = await readFileAsBase64(file);
+                      const base64 = await compressImageDataUrl(raw, 600, 0.82);
+                      updateActiveCard({ photo: base64 });
+                      showToast('Photo updated!', 'success');
+                    } catch {
+                      showToast('Failed to read image file', 'error');
+                    }
                   }}
                 />
                 {activeCard?.photo && (
@@ -1541,20 +1457,19 @@ const DataImport: React.FC = () => {
 
               {/* Text fields */}
               <div className="flex-1 grid grid-cols-3 gap-3">
-                {Object.entries(activeCard || {})
-                  .filter(([key]) => !['id', 'photo', 'custom1', 'custom2', 'custom3'].includes(key))
-                  .map(([key, value]) => (
+                {(['name', 'role', 'code', 'dob', 'blood', 'contact', 'address', 'issued', 'valid', 'emergency'] as const)
+                  .map((key) => (
                     <div key={key}>
-                      <label className="block text-[10px] font-semibold text-gray-500 uppercase mb-1">
+                      <label className="block text-[10px] font-semibold text-gray-500 dark:text-gray-400 uppercase mb-1">
                         {key}
                       </label>
                       <input
                         type="text"
-                        value={value || ''}
+                        value={activeCard?.[key] || ''}
                         onChange={(e) =>
                           updateActiveCard({ [key]: e.target.value })
                         }
-                        className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+                        className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,13%)] text-gray-900 dark:text-white rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
                       />
                     </div>
                   ))}
@@ -1652,9 +1567,15 @@ const DataImport: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    if (window.confirm('Are you sure you want to delete all imported records? This action cannot be undone.')) {
-                      setCardDataList([]);
-                      showToast('All records cleared successfully', 'success');
+                    if (window.confirm('Are you sure you want to delete all imported records? This will reset to a single sample card.')) {
+                      setCardDataList([{
+                        id: createId('card'),
+                        name: 'Sample Name', role: 'Designation', code: 'DEMO-001',
+                        dob: '01-01-2000', blood: 'A+', contact: '+91-XXXXXXXXXX',
+                        address: '123 Innovation Way, Tech City', issued: '01-06-2025',
+                        valid: '31-05-2026', emergency: '+91-XXXXXXXXXX',
+                      }]);
+                      showToast('All records cleared and reset to sample.', 'success');
                     }
                   }}
                   className="px-2.5 py-1 text-[10px] font-semibold text-red-500 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/20 rounded border border-red-200 dark:border-red-900/50 transition-colors"
@@ -1800,7 +1721,7 @@ const DataImport: React.FC = () => {
                           ))}
                         </select>
                       ) : (
-                        <div className="text-xs text-gray-400 dark:text-gray-505 italic px-2.5 py-1.5">
+                        <div className="text-xs text-gray-400 dark:text-gray-500 italic px-2.5 py-1.5">
                           Field ignored
                         </div>
                       )}
@@ -2062,14 +1983,19 @@ const DataImport: React.FC = () => {
                     className="hidden"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (!file) return;
                       if (file.size > 5 * 1024 * 1024) {
                         showToast('Image must be under 5MB', 'error');
                         return;
                       }
-                       const base64 = await readFileAsBase64(file);
-                       setEditForm((prev) => ({ ...prev, photo: base64 }));
-                       e.target.value = '';
+                      try {
+                        const raw = await readFileAsBase64(file);
+                        const base64 = await compressImageDataUrl(raw, 600, 0.82);
+                        setEditForm((prev) => ({ ...prev, photo: base64 }));
+                      } catch {
+                        showToast('Failed to read image file', 'error');
+                      }
                     }}
                   />
                 </div>
@@ -2178,7 +2104,7 @@ const DataImport: React.FC = () => {
                     type="text"
                     value={erpPhotoUrlPattern}
                     onChange={(e) => setErpPhotoUrlPattern(e.target.value)}
-                    placeholder="https://aws-sfs.s3.ap-south-1.amazonaws.com/dpsindp/{code}.jpeg"
+                    placeholder="https://cdn.example.com/photos/{code}.jpg"
                     className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs font-mono outline-none focus:ring-2 focus:ring-cyan-500 text-gray-900 dark:text-white"
                   />
                   <p className="text-[10px] text-gray-400">

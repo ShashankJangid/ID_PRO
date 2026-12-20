@@ -31,6 +31,8 @@ import CardRenderer from './CardRenderer';
 import type { CardTemplate } from '@/types';
 import { readFileAsBase64, readFileAsText, getImageDimensions } from '@/lib/file-utils';
 import { rescaleElements, getStandardDimensions } from '@/lib/templateAutoFit';
+import { imageUrlToBase64, compressImageDataUrl } from '@/lib/network-utils';
+import { createId } from '@/lib/format-utils';
 
 const categoryIcons: Record<string, React.ElementType> = {
   corporate: Building2,
@@ -147,53 +149,17 @@ const TemplateGallery: React.FC = () => {
     setIsFetchingUrl(true);
     try {
       if (trimmed.includes('canva.com/design/')) {
-        showToast('Canva link detected! For best results, download PNG from Canva and paste image link.', 'info');
+        showToast('Canva link detected! For best results, download PNG from Canva and upload it directly below.', 'info');
       }
-
-      // Try image element proxy load
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth || img.width;
-        canvas.height = img.naturalHeight || img.height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0);
-          const dataUrl = canvas.toDataURL('image/png');
-          setUploadBg(dataUrl);
-          if (!uploadName) {
-            setUploadName('Canva Imported Template');
-          }
-          showToast('Successfully fetched Canva/URL design background!', 'success');
-        }
-        setIsFetchingUrl(false);
-      };
-      img.onerror = async () => {
-        // Fallback: blob fetch
-        try {
-          const res = await fetch(trimmed);
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const blob = await res.blob();
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            const b64 = reader.result as string;
-            setUploadBg(b64);
-            if (!uploadName) {
-              setUploadName('Canva Imported Template');
-            }
-            showToast('Successfully loaded design background!', 'success');
-            setIsFetchingUrl(false);
-          };
-          reader.readAsDataURL(blob);
-        } catch (fetchErr) {
-          showToast('Could not load image directly due to CORS. Please download the PNG from Canva and upload it directly below.', 'error');
-          setIsFetchingUrl(false);
-        }
-      };
-      img.src = trimmed;
-    } catch (e) {
-      showToast('Error fetching design URL.', 'error');
+      const dataUrl = await imageUrlToBase64(trimmed, { allowPrompt: true, compress: true });
+      setUploadBg(dataUrl);
+      if (!uploadName) {
+        setUploadName('Imported Template');
+      }
+      showToast('Successfully fetched design background!', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not load image from URL. Please download the PNG and upload it directly below.', 'error');
+    } finally {
       setIsFetchingUrl(false);
     }
   };
@@ -219,8 +185,8 @@ const TemplateGallery: React.FC = () => {
     return allTemplates.filter((t) => {
       const matchesSearch =
         !search ||
-        t.name.toLowerCase().includes(search.toLowerCase()) ||
-        t.description.toLowerCase().includes(search.toLowerCase());
+        (t.name || '').toLowerCase().includes(search.toLowerCase()) ||
+        (t.description || '').toLowerCase().includes(search.toLowerCase());
       const matchesCategory = categoryFilter === 'all' || t.category === categoryFilter;
       return matchesSearch && matchesCategory;
     });
@@ -239,13 +205,12 @@ const TemplateGallery: React.FC = () => {
   };
 
   const handleSelect = (template: CardTemplate) => {
-    // Built-in templates only exist in getBuiltInTemplates(), not the persisted
-    // store, so getActiveTemplate() returns undefined unless we upsert first.
     const alreadyInStore = useAppStore.getState().templates.some((t) => t.id === template.id);
     if (!alreadyInStore) {
       addTemplate(template);
+    } else {
+      setActiveTemplate(template.id);
     }
-    setActiveTemplate(template.id);
     trackAnalyticsEvent('select_template', { template_id: template.id, template_name: template.name });
     showToast(`Template "${template.name}" selected!`, 'success');
   };
@@ -253,7 +218,7 @@ const TemplateGallery: React.FC = () => {
   const handleDuplicate = (template: CardTemplate) => {
     const newTemplate: CardTemplate = {
       ...template,
-      id: `custom_${Date.now()}`,
+      id: createId('custom'),
       name: `${template.name} (Copy)`,
       isBuiltIn: false,
       category: 'custom',
@@ -267,23 +232,34 @@ const TemplateGallery: React.FC = () => {
   const validateLayout = (json: string): string => {
     try {
       const parsed = JSON.parse(json);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return 'Template JSON must be an object.';
+      }
+      if (parsed.cardWidth !== undefined && (typeof parsed.cardWidth !== 'number' || parsed.cardWidth <= 0)) {
+        return 'cardWidth must be a positive number.';
+      }
+      if (parsed.cardHeight !== undefined && (typeof parsed.cardHeight !== 'number' || parsed.cardHeight <= 0)) {
+        return 'cardHeight must be a positive number.';
+      }
       const required = ['id', 'type', 'x', 'y', 'width', 'height'];
-      
-      const checkElements = (els: any[], name: string) => {
-        if (!Array.isArray(els)) return '';
-        for (const el of els) {
+
+      const checkElements = (els: unknown, name: string) => {
+        if (!Array.isArray(els)) return `${name} must be an array.`;
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i];
+          if (!el || typeof el !== 'object') return `Element #${i + 1} in ${name} must be an object.`;
           for (const f of required) {
-            if (el[f] === undefined) return `Element in ${name} missing field: "${f}"`;
+            if ((el as Record<string, unknown>)[f] === undefined) return `Element in ${name} missing field: "${f}"`;
           }
         }
         return '';
       };
 
-      if (parsed.frontElements) {
+      if (parsed.frontElements !== undefined) {
         const err = checkElements(parsed.frontElements, 'frontElements');
         if (err) return err;
       }
-      if (parsed.backElements) {
+      if (parsed.backElements !== undefined) {
         const err = checkElements(parsed.backElements, 'backElements');
         if (err) return err;
       }
@@ -376,15 +352,15 @@ const TemplateGallery: React.FC = () => {
     const rescaled = await rescaleTemplate(parsed, uploadBg);
 
     const newTemplate: CardTemplate = {
-      id: `custom_${Date.now()}`,
+      id: createId('custom'),
       name: uploadName || parsed.name || 'Custom Template',
       description: parsed.description || 'User-uploaded template',
       category: 'custom',
       cardWidth: rescaled.cardWidth,
       cardHeight: rescaled.cardHeight,
       dpi: 300,
-      frontElements: rescaled.frontElements,
-      backElements: rescaled.backElements,
+      frontElements: rescaled.frontElements.map((el) => ({ ...el, style: el.style || {} })),
+      backElements: rescaled.backElements.map((el) => ({ ...el, style: el.style || {} })),
       isBuiltIn: false,
       createdAt: new Date().toISOString(),
       backgroundImage: uploadBg || parsed.backgroundImage || undefined,
@@ -392,7 +368,6 @@ const TemplateGallery: React.FC = () => {
     };
 
     addTemplate(newTemplate);
-    setActiveTemplate(newTemplate.id);
     showToast(`Template "${newTemplate.name}" imported and auto-scaled!`, 'success');
 
     // reset
@@ -426,7 +401,7 @@ const TemplateGallery: React.FC = () => {
             y: 180,
             width: 200,
             height: 250,
-            style: { borderRadius: 16, border: '3px solid #10b981' },
+            style: { borderRadius: 16, borderWidth: 3, borderColor: '#10b981' },
           },
           {
             id: 'el_name',
@@ -472,7 +447,7 @@ const TemplateGallery: React.FC = () => {
             y: 160,
             width: 180,
             height: 220,
-            style: { borderRadius: 14, border: '3px solid #10b981' },
+            style: { borderRadius: 14, borderWidth: 3, borderColor: '#10b981' },
           },
           {
             id: 'el_name',
@@ -510,7 +485,7 @@ const TemplateGallery: React.FC = () => {
         ];
 
     const newTemplate: CardTemplate = {
-      id: `custom_${Date.now()}`,
+      id: createId('custom'),
       name: uploadName || 'Canva Custom Template',
       description: 'Imported Canva background design with auto-fitted editable fields',
       category: 'custom',
@@ -526,7 +501,6 @@ const TemplateGallery: React.FC = () => {
     };
 
     addTemplate(newTemplate);
-    setActiveTemplate(newTemplate.id);
     showToast(`Template "${newTemplate.name}" created! You can now customize fields in Designer.`, 'success');
     setShowUpload(false);
     setUploadBg(null);
@@ -578,14 +552,18 @@ const TemplateGallery: React.FC = () => {
         showToast('Invalid template: frontElements is missing or invalid', 'error');
         return;
       }
-      if (!parsed.cardWidth || !parsed.cardHeight) {
-        showToast('Invalid template: card dimensions are missing', 'error');
+      if (!parsed.cardWidth || !parsed.cardHeight || Number(parsed.cardWidth) <= 0 || Number(parsed.cardHeight) <= 0) {
+        showToast('Invalid template: card dimensions are missing or invalid', 'error');
         return;
       }
 
       const newTemplate: CardTemplate = {
         ...parsed,
-        id: `custom_${Date.now()}`,
+        id: createId('custom'),
+        name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name : 'Imported Template',
+        description: typeof parsed.description === 'string' ? parsed.description : 'Imported custom template',
+        frontElements: parsed.frontElements.map((el: any) => ({ ...el, style: el?.style || {} })),
+        backElements: Array.isArray(parsed.backElements) ? parsed.backElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
         isBuiltIn: false,
         category: parsed.category || 'custom',
         createdAt: new Date().toISOString(),
@@ -593,7 +571,6 @@ const TemplateGallery: React.FC = () => {
       };
 
       addTemplate(newTemplate);
-      setActiveTemplate(newTemplate.id);
       showToast(`Template "${newTemplate.name}" imported and activated successfully!`, 'success');
     } catch (err: any) {
       showToast(`Failed to parse template file: ${err.message || err}`, 'error');
@@ -680,7 +657,7 @@ const TemplateGallery: React.FC = () => {
       </div>
 
       {/* Template Grid */}
-      <div className="grid grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {filtered.map((template) => {
           const isActive = activeTemplateId === template.id;
           const CatIcon = categoryIcons[template.category] || Sparkles;
@@ -747,7 +724,12 @@ const TemplateGallery: React.FC = () => {
                   </button>
                   {!template.isBuiltIn && (
                     <button
-                      onClick={() => { deleteTemplate(template.id); showToast('Template deleted', 'info'); }}
+                      onClick={() => {
+                        if (window.confirm(`Delete custom template "${template.name}"? This cannot be undone.`)) {
+                          deleteTemplate(template.id);
+                          showToast('Template deleted', 'info');
+                        }
+                      }}
                       className="p-2 glass-btn rounded-lg text-red-400 dark:text-red-500 hover:bg-red-500/10 hover:border-red-500/20"
                       title="Delete"
                     >
@@ -949,9 +931,16 @@ const TemplateGallery: React.FC = () => {
                       )}
                     </div>
                     <input ref={bgRef} type="file" accept="image/*" className="hidden" onChange={async (e) => {
-                      const f = e.target.files?.[0]; if (!f) return;
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
                       if (f.size > 10 * 1024 * 1024) { showToast('Max 10MB', 'error'); return; }
-                      setUploadBg(await readFileAsBase64(f)); e.target.value = '';
+                      try {
+                        const raw = await readFileAsBase64(f);
+                        setUploadBg(await compressImageDataUrl(raw, 1200, 0.85));
+                      } catch {
+                        showToast('Failed to read image file', 'error');
+                      }
                     }} />
                   </div>
 
@@ -979,9 +968,16 @@ const TemplateGallery: React.FC = () => {
                       )}
                     </div>
                     <input ref={bgBackRef} type="file" accept="image/*" className="hidden" onChange={async (e) => {
-                      const f = e.target.files?.[0]; if (!f) return;
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
                       if (f.size > 10 * 1024 * 1024) { showToast('Max 10MB', 'error'); return; }
-                      setUploadBgBack(await readFileAsBase64(f)); e.target.value = '';
+                      try {
+                        const raw = await readFileAsBase64(f);
+                        setUploadBgBack(await compressImageDataUrl(raw, 1200, 0.85));
+                      } catch {
+                        showToast('Failed to read image file', 'error');
+                      }
                     }} />
                   </div>
                 </div>
@@ -1007,10 +1003,16 @@ const TemplateGallery: React.FC = () => {
                     className="w-full px-3 py-2.5 glass-input rounded-xl text-xs font-mono focus:ring-2 focus:ring-blue-500 outline-none resize-none"
                   />
                   <input ref={jsonRef} type="file" accept=".json" className="hidden" onChange={async (e) => {
-                    const f = e.target.files?.[0]; if (!f) return;
-                    const text = await readFileAsText(f);
-                    setUploadJson(text); setUploadJsonError('');
+                    const f = e.target.files?.[0];
                     e.target.value = '';
+                    if (!f) return;
+                    try {
+                      const text = await readFileAsText(f);
+                      setUploadJson(text);
+                      setUploadJsonError('');
+                    } catch {
+                      showToast('Failed to read JSON file', 'error');
+                    }
                   }} />
                   {uploadJsonError && (
                     <div className="flex items-center gap-1.5 mt-2 text-red-500 text-xs">

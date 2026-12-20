@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Building2, Plus, Trash2, Image, PenTool,
@@ -10,6 +10,28 @@ import type { CustomFieldDef, OrgAsset, OrgSignature, OrgLogo, QRFieldKey } from
 import QRFieldPicker from './shared/QRFieldPicker';
 import ImageCollectionSection from './shared/ImageCollectionSection';
 import { useImageCollection } from '@/hooks/useImageCollection';
+
+const OrgSectionHeader: React.FC<{
+  id: string;
+  title: string;
+  icon: React.ReactNode;
+  expanded: boolean;
+  onToggle: (id: string) => void;
+}> = ({ id, title, icon, expanded, onToggle }) => (
+  <button
+    type="button"
+    onClick={() => onToggle(id)}
+    className="w-full flex items-center justify-between group"
+  >
+    <div className="flex items-center gap-2">
+      <span className="text-emerald-600">{icon}</span>
+      <h2 className="text-sm font-bold text-gray-900 dark:text-white uppercase tracking-wider">{title}</h2>
+    </div>
+    {expanded
+      ? <ChevronUp className="w-4 h-4 text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-200" />
+      : <ChevronDown className="w-4 h-4 text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-200" />}
+  </button>
+);
 
 const OrganizationSetup: React.FC = () => {
   const { organization, updateOrganization, setHasSetup, showToast, exportFullProjectBackup, importFullProjectBackup } = useAppStore(
@@ -36,6 +58,7 @@ const OrganizationSetup: React.FC = () => {
     addItem: addLogo,
     removeItem: removeLogo,
     updateItem: updateLogo,
+    resetItems: resetLogos,
   } = useImageCollection<OrgLogo>(organization.logos || [], 'logo');
 
   const {
@@ -43,6 +66,7 @@ const OrganizationSetup: React.FC = () => {
     addItem: addSignature,
     removeItem: removeSignature,
     updateItem: updateSignature,
+    resetItems: resetSignatures,
   } = useImageCollection<OrgSignature>(organization.signatures || [], 'sig');
 
   const {
@@ -50,7 +74,18 @@ const OrganizationSetup: React.FC = () => {
     addItem: addAsset,
     removeItem: removeAsset,
     updateItem: updateAsset,
+    resetItems: resetAssets,
   } = useImageCollection<OrgAsset>(organization.assets || [], 'asset');
+
+  // Re-sync local form state when organization updates externally (Firestore sync, backup restore)
+  useEffect(() => {
+    setLocalOrg({ ...organization });
+    setCustomFields(organization.customFields || []);
+    setQrFields(organization.defaultQRFields || ['name', 'role', 'code']);
+    resetLogos(organization.logos || []);
+    resetSignatures(organization.signatures || []);
+    resetAssets(organization.assets || []);
+  }, [organization, resetLogos, resetSignatures, resetAssets]);
 
   const toggleSection = (key: string) =>
     setExpandedSections(prev => ({ ...prev, [key]: !prev[key] }));
@@ -60,7 +95,12 @@ const OrganizationSetup: React.FC = () => {
 
   // ── Custom Fields ──
   const addCustomField = () =>
-    setCustomFields(prev => [...prev, { key: `custom${prev.length + 1}`, label: '', defaultValue: '' }]);
+    setCustomFields((prev) => {
+      const existing = new Set(prev.map((f) => f.key));
+      let n = 1;
+      while (existing.has(`custom${n}`)) n++;
+      return [...prev, { key: `custom${n}`, label: '', defaultValue: '' }];
+    });
   const updateCustomField = (idx: number, updates: Partial<CustomFieldDef>) =>
     setCustomFields(prev => prev.map((f, i) => i === idx ? { ...f, ...updates } : f));
   const removeCustomField = (idx: number) =>
@@ -120,10 +160,15 @@ const OrganizationSetup: React.FC = () => {
       return;
     }
 
-    // Website format check
+    // Website format check (supports long TLDs, ports, query strings, and fragments)
     if (website) {
-      const urlPattern = /^(https?:\/\/)?([\da-z.-]+)\.([a-z.]{2,6})([/\w.-]*)\/?$/i;
-      if (!urlPattern.test(website)) {
+      const candidate = /^https?:\/\//i.test(website) ? website : `https://${website}`;
+      try {
+        const parsed = new URL(candidate);
+        if (!parsed.hostname || !parsed.hostname.includes('.')) {
+          throw new Error('Invalid host');
+        }
+      } catch {
         showToast('Please enter a valid website URL', 'error');
         return;
       }
@@ -154,20 +199,9 @@ const OrganizationSetup: React.FC = () => {
     showToast('Organization details saved successfully!', 'success');
   };
 
-  const SectionHeader = useCallback(({ id, title, icon }: { id: string; title: string; icon: React.ReactNode }) => (
-    <button
-      onClick={() => toggleSection(id)}
-      className="w-full flex items-center justify-between group"
-    >
-      <div className="flex items-center gap-2">
-        <span className="text-emerald-600">{icon}</span>
-        <h2 className="text-sm font-bold text-gray-900 uppercase tracking-wider">{title}</h2>
-      </div>
-      {expandedSections[id]
-        ? <ChevronUp className="w-4 h-4 text-gray-400 group-hover:text-gray-600" />
-        : <ChevronDown className="w-4 h-4 text-gray-400 group-hover:text-gray-600" />}
-    </button>
-  ), [expandedSections]);
+  const SectionHeader = ({ id, title, icon }: { id: string; title: string; icon: React.ReactNode }) => (
+    <OrgSectionHeader id={id} title={title} icon={icon} expanded={Boolean(expandedSections[id])} onToggle={toggleSection} />
+  );
 
   return (
     <div className="p-8 max-w-4xl mx-auto relative z-10">

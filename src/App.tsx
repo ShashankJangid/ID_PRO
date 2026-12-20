@@ -1,7 +1,8 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore, switchStoreUser } from '@/store';
 import { onAuthChange, signOutUser, type User } from '@/lib/firebase';
+import { hexToHSL } from '@/lib/format-utils';
 import Layout from '@/components/Layout';
 import Toast from '@/components/Toast';
 import ErrorBoundary from '@/components/ErrorBoundary';
@@ -47,31 +48,6 @@ function App() {
 
   useEffect(() => {
     let faviconUrl = '';
-    const hexToHSL = (hex: string) => {
-      hex = hex.replace(/^#/, '');
-      let r = parseInt(hex.substring(0, 2), 16) / 255;
-      let g = parseInt(hex.substring(2, 4), 16) / 255;
-      let b = parseInt(hex.substring(4, 6), 16) / 255;
-      let max = Math.max(r, g, b);
-      let min = Math.min(r, g, b);
-      let h = 0, s = 0;
-      let l = (max + min) / 2;
-      if (max !== min) {
-        let d = max - min;
-        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-        switch (max) {
-          case r: h = (g - b) / d + (g < b ? 6 : 0); break;
-          case g: h = (b - r) / d + 2; break;
-          case b: h = (r - g) / d + 4; break;
-        }
-        h /= 6;
-      }
-      return {
-        h: Math.round(h * 360),
-        s: Math.round(s * 100),
-        l: Math.round(l * 100)
-      };
-    };
 
     const p = hexToHSL(themeColor);
     document.documentElement.style.setProperty('--primary-h', `${p.h}`);
@@ -83,7 +59,7 @@ function App() {
     document.documentElement.style.setProperty('--gradient-s', `${gr.s}%`);
     document.documentElement.style.setProperty('--gradient-l', `${gr.l}%`);
 
-    // Dynamically generate dynamic SVG Favicon with active colors
+    // Dynamically generate SVG Favicon with active colors
     const generateFavicon = (primary: string, gradient: string) => {
       const svgContent = `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
@@ -126,26 +102,26 @@ function App() {
     <circle cx="50" cy="50" r="4" fill="url(#orbitGrad)" filter="url(#logoGlow)" />
   </g>
   <g transform="translate(32, 26) rotate(-8)">
-    {/* Drop shadow */}
+    <!-- Drop shadow -->
     <rect x="1" y="1" width="35" height="48" rx="4.5" fill="rgba(0,0,0,0.12)" />
-    {/* Card base with gradient border */}
+    <!-- Card base with gradient border -->
     <rect x="0" y="0" width="35" height="48" rx="4.5" fill="url(#cardGrad)" stroke="url(#orbitGrad)" stroke-width="1.2" />
-    {/* Card top branding line */}
+    <!-- Card top branding line -->
     <rect x="2" y="2" width="31" height="5" rx="1.5" fill="url(#orbitGrad)" opacity="0.9" />
-    {/* Smart Chip */}
+    <!-- Smart Chip -->
     <rect x="4" y="10" width="8" height="6.5" rx="1.5" fill="url(#chipGrad)" stroke="#b45309" stroke-width="0.4" />
-    {/* Name and title lines */}
+    <!-- Name and title lines -->
     <rect x="14" y="11" width="17" height="2" rx="0.5" fill="url(#orbitGrad)" opacity="0.85" />
     <rect x="14" y="14" width="11" height="1.5" rx="0.5" fill="#64748b" />
-    {/* Avatar box */}
+    <!-- Avatar box -->
     <rect x="4" y="20" width="11" height="13" rx="1.5" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.5" />
     <circle cx="9.5" cy="24" r="2.2" fill="#94a3b8" />
     <path d="M 5.5 31 Q 9.5 28 13.5 31" fill="#94a3b8" />
-    {/* Info lines */}
+    <!-- Info lines -->
     <rect x="18" y="21" width="13" height="1.5" rx="0.5" fill="#64748b" />
     <rect x="18" y="24" width="10" height="1.5" rx="0.5" fill="#94a3b8" />
     <rect x="18" y="27" width="8" height="1.5" rx="0.5" fill="#cbd5e1" />
-    {/* Barcode section */}
+    <!-- Barcode section -->
     <rect x="4" y="37" width="27" height="6.5" rx="1" fill="#fafafa" stroke="#e2e8f0" stroke-width="0.4" />
     <g opacity="0.85">
       <line x1="6.5" y1="39" x2="6.5" y2="41.5" stroke="#334155" stroke-width="1.2" />
@@ -188,30 +164,39 @@ function App() {
   // ─── Auth State ───
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const signingOutRef = useRef(false);
 
   useEffect(() => {
+    let active = true;
     const unsubscribe = onAuthChange(async (u) => {
-      if (u) {
-        // Switch local storage key immediately (fast, IndexedDB rehydrate)
-        const name = `idcard-studio-storage-${u.uid}`;
-        const { useAppStore } = await import('@/store');
-        useAppStore.persist.setOptions({ name });
-        await useAppStore.persist.rehydrate();
-
-        // Show app right away — no waiting for Firestore
-        sessionStorage.removeItem('logging_in');
+      try {
+        if (u) {
+          // Switch store once cleanly before revealing the authenticated app (no double rehydrate/reset flash)
+          await switchStoreUser(u.uid);
+          if (!active) return;
+          sessionStorage.removeItem('logging_in');
+          setUser(u);
+          setAuthLoading(false);
+        } else {
+          if (!signingOutRef.current) {
+            await switchStoreUser(null);
+          }
+          signingOutRef.current = false;
+          if (!active) return;
+          setUser(null);
+          setAuthLoading(false);
+        }
+      } catch (e) {
+        console.error('Auth state transition error:', e);
+        if (!active) return;
         setUser(u);
         setAuthLoading(false);
-
-        // Sync Firestore in background silently
-        switchStoreUser(u.uid);
-      } else {
-        setUser(null);
-        setAuthLoading(false);
-        switchStoreUser(null);
       }
     });
-    return unsubscribe;
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
 
@@ -253,10 +238,10 @@ function App() {
   };
 
   const handleSignOut = async () => {
+    signingOutRef.current = true;
     try {
-      const { switchStoreUser } = await import('@/store');
       if (user) {
-        switchStoreUser(null).catch(() => {});
+        await switchStoreUser(null);
       }
     } catch (e) {
       console.error('Signout error:', e);

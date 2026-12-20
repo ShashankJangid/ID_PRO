@@ -116,11 +116,30 @@ export const resetPassword = (email: string) =>
   sendPasswordResetEmail(auth, email);
 
 // ── Phone (SMS OTP) ──────────────────────────────────────────
+let activeRecaptchaVerifier: RecaptchaVerifier | null = null;
+
+export const clearRecaptcha = () => {
+  if (activeRecaptchaVerifier) {
+    try {
+      activeRecaptchaVerifier.clear();
+    } catch {
+      // Ignore if container was already removed from DOM
+    }
+    activeRecaptchaVerifier = null;
+  }
+  if (typeof document !== 'undefined') {
+    const container = document.getElementById('recaptcha-container');
+    if (container) container.innerHTML = '';
+  }
+};
+
 export const setupRecaptcha = (containerId: string): RecaptchaVerifier => {
+  clearRecaptcha();
   const verifier = new RecaptchaVerifier(auth, containerId, {
     size: 'invisible',
     callback: () => {},
   });
+  activeRecaptchaVerifier = verifier;
   return verifier;
 };
 

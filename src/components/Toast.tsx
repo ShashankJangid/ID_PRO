@@ -19,15 +19,15 @@ const Toast: React.FC = () => {
 
   const config = {
     success: {
-      icon: <CheckCircle2 className="w-4.5 h-4.5 text-emerald-500" />,
+      icon: <CheckCircle2 className="w-4 h-4 text-emerald-500" />,
       cls: 'bg-emerald-50/75 dark:bg-emerald-950/45 border-emerald-200/60 dark:border-emerald-500/20 text-emerald-800 dark:text-emerald-300 shadow-emerald-500/5',
     },
     error: {
-      icon: <AlertCircle className="w-4.5 h-4.5 text-red-500" />,
+      icon: <AlertCircle className="w-4 h-4 text-red-500" />,
       cls: 'bg-red-50/75 dark:bg-red-950/45 border-red-200/60 dark:border-red-500/20 text-red-800 dark:text-red-300 shadow-red-500/5',
     },
     info: {
-      icon: <Info className="w-4.5 h-4.5 text-blue-500" />,
+      icon: <Info className="w-4 h-4 text-blue-500" />,
       cls: 'bg-blue-50/75 dark:bg-blue-950/45 border-blue-200/60 dark:border-blue-500/20 text-blue-800 dark:text-blue-300 shadow-blue-500/5',
     },
   };

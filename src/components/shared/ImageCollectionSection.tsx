@@ -55,6 +55,8 @@ const ImageCollectionSection: React.FC<ImageCollectionSectionProps> = ({
   const minHeight = prefix === 'asset' ? 64 : 80;
   const imgHeight = prefix === 'asset' ? 'h-12' : 'h-16';
 
+  const fileInputRefs = React.useRef<Record<string, HTMLInputElement | null>>({});
+
   return (
     <div>
       {items.length === 0 ? (
@@ -65,7 +67,6 @@ const ImageCollectionSection: React.FC<ImageCollectionSectionProps> = ({
       ) : (
         <div className={`grid ${gridClass}`}>
           {items.map((item, idx) => {
-            const fileInputRef = React.createRef<HTMLInputElement>();
             const selectedIcon = ICON_OPTIONS.find(o => o.value === (item.iconType || 'other'));
 
             return (
@@ -85,7 +86,7 @@ const ImageCollectionSection: React.FC<ImageCollectionSectionProps> = ({
 
                 {/* Image upload area */}
                 <div
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => fileInputRefs.current[item.key]?.click()}
                   className="border-2 border-dashed border-gray-300 rounded-lg p-2 text-center cursor-pointer hover:border-emerald-400 hover:bg-emerald-50/50 transition-all flex items-center justify-center bg-white"
                   style={{ minHeight }}
                 >
@@ -105,11 +106,12 @@ const ImageCollectionSection: React.FC<ImageCollectionSectionProps> = ({
 
                 <input
                   type="file"
-                  ref={fileInputRef}
+                  ref={(el) => { fileInputRefs.current[item.key] = el; }}
                   accept="image/*"
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
+                    e.target.value = '';
                     if (file) {
                       const b64 = await uploadFile(file);
                       if (b64) {

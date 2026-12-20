@@ -3,23 +3,41 @@ import { Copy, Trash2, Image } from 'lucide-react';
 import type { CardElement, CardTemplate, Organization, DataField, QRFieldKey, CardData } from '@/types';
 import QRFieldPicker from '../shared/QRFieldPicker';
 import { buildQRData } from '../CardRenderer';
+import { normalizeHexColor } from '@/lib/format-utils';
+import { compressImageDataUrl } from '@/lib/network-utils';
+import { readFileAsBase64 } from '@/lib/file-utils';
+
+/** Split a CSS linear-gradient body on top-level commas (ignoring commas inside rgb()/rgba()). */
+const splitGradientArgs = (inner: string): string[] => {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === '(') depth++;
+    else if (inner[i] === ')') depth = Math.max(0, depth - 1);
+    else if (inner[i] === ',' && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start).trim());
+  return parts;
+};
 
 const parseGradient = (gradientStr?: string, defaultColor = '#cccccc') => {
-  if (!gradientStr || !gradientStr.startsWith('linear-gradient')) {
+  if (!gradientStr || !gradientStr.startsWith('linear-gradient(')) {
     return { isGradient: false, direction: 'to right', startColor: defaultColor, endColor: defaultColor };
   }
-  try {
-    // Format: linear-gradient(direction, color1, color2)
-    const match = gradientStr.match(/linear-gradient\(([^,]+),\s*([^,]+),\s*([^)]+)\)/);
-    if (match) {
-      return {
-        isGradient: true,
-        direction: match[1].trim(),
-        startColor: match[2].trim(),
-        endColor: match[3].trim(),
-      };
-    }
-  } catch (e) {}
+  const inner = gradientStr.slice('linear-gradient('.length, gradientStr.lastIndexOf(')'));
+  const parts = splitGradientArgs(inner);
+  if (parts.length >= 3) {
+    return {
+      isGradient: true,
+      direction: parts[0],
+      startColor: parts[1].replace(/\s+\d+%$/, '').trim(),
+      endColor: parts[parts.length - 1].replace(/\s+\d+%$/, '').trim(),
+    };
+  }
   return { isGradient: true, direction: 'to right', startColor: defaultColor, endColor: defaultColor };
 };
 
@@ -108,11 +126,11 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   };
 
   return (
-    <div className="w-72 bg-white border-l border-gray-200 overflow-y-auto">
+    <div className="w-72 bg-white dark:bg-[hsl(222,47%,7%)] border-l border-gray-200 dark:border-[hsl(222,47%,18%)] overflow-y-auto">
       <div className="p-4 flex flex-col h-full">
         {/* Header Actions */}
         <div className="flex items-center justify-between mb-4">
-          <h3 className="text-sm font-bold text-gray-900">Properties</h3>
+          <h3 className="text-sm font-bold text-gray-900 dark:text-white">Properties</h3>
           <div className="flex gap-1">
             <button
               onClick={() => onDuplicateElement(selectedElement)}
@@ -351,8 +369,8 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
 
           {/* Section 3: Data & Content */}
           <Section title="Data & Content" isOpen={dataOpen} onToggle={() => setDataOpen(!dataOpen)}>
-            {/* Text field binding */}
-            {selectedElement.type === 'text' && (
+            {/* Text / Barcode field binding */}
+            {(selectedElement.type === 'text' || selectedElement.type === 'barcode') && (
               <div className="space-y-3">
                 <div>
                   <label className="block text-[10px] font-semibold text-gray-500 uppercase mb-1">Data Field</label>
@@ -363,7 +381,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                         field: (e.target.value as DataField) || undefined,
                       })
                     }
-                    className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+                    className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
                   >
                     <option value="">None (Static)</option>
                     <optgroup label="── Person ──">
@@ -377,11 +395,18 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       ))}
                     </optgroup>
                     <optgroup label="── Custom ──">
-                      {(['custom1','custom2','custom3'] as DataField[]).map((f, i) => {
-                        const cField = organization.customFields?.[i];
-                        const label = cField?.label ? `${cField.label} (${f})` : `Custom Field ${i+1}`;
-                        return <option key={f} value={f}>{label}</option>;
-                      })}
+                      {(organization.customFields && organization.customFields.length > 0
+                        ? organization.customFields
+                        : [
+                            { key: 'custom1', label: 'Custom Field 1' },
+                            { key: 'custom2', label: 'Custom Field 2' },
+                            { key: 'custom3', label: 'Custom Field 3' },
+                          ]
+                      ).map((cField, i) => (
+                        <option key={`${cField.key}_${i}`} value={cField.key}>
+                          {cField.label ? `${cField.label} (${cField.key})` : cField.key}
+                        </option>
+                      ))}
                     </optgroup>
                     <optgroup label="── Other ──">
                       <option value="static">Static Text</option>
@@ -389,13 +414,15 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[10px] font-semibold text-gray-500 uppercase mb-1">Static Text</label>
+                  <label className="block text-[10px] font-semibold text-gray-500 uppercase mb-1">
+                    {selectedElement.type === 'barcode' ? 'Static Barcode Value' : 'Static Text'}
+                  </label>
                   <input
                     type="text"
                     value={selectedElement.staticText || ''}
                     onChange={(e) => onElementUpdate(selectedElement.id, { staticText: e.target.value })}
-                    placeholder="Text when no field is bound"
-                    className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+                    placeholder={selectedElement.type === 'barcode' ? 'Fallback value if field is empty' : 'Text when no field is bound'}
+                    className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
               </div>
@@ -481,7 +508,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                         <option value="logo" disabled>No logos (add in Organization)</option>
                       )}
                       {(organization.logos || []).map((logo, i) => (
-                        <option key={logo.key} value={`logo_${i}`}>{logo.label || `Logo ${i+1}`}</option>
+                        <option key={logo.key} value={`logo_${logo.key}`}>{logo.label || `Logo ${i+1}`}</option>
                       ))}
                       {(organization.logos || []).length === 0 && organization.logo && (
                         <option value="logo">Organization Logo</option>
@@ -492,7 +519,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                         <option value="signature1" disabled>No signatures (add in Organization)</option>
                       )}
                       {(organization.signatures || []).map((sig, i) => (
-                        <option key={sig.key} value={`signature_${i}`}>{sig.label || `Signature ${i+1}`}</option>
+                        <option key={sig.key} value={`signature_${sig.key}`}>{sig.label || `Signature ${i+1}`}</option>
                       ))}
                       {(organization.signatures || []).length === 0 && organization.signature1 && (
                         <option value="signature1">Signature 1</option>
@@ -506,7 +533,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                         <option value="" disabled>No assets (add in Organization)</option>
                       )}
                       {(organization.assets || []).map((asset, i) => (
-                        <option key={asset.key} value={`asset_${i}`}>{asset.label || `Asset ${i+1}`}</option>
+                        <option key={asset.key} value={`asset_${asset.key}`}>{asset.label || `Asset ${i+1}`}</option>
                       ))}
                     </optgroup>
                     <option value="custom">Custom (Upload)</option>
@@ -537,16 +564,20 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                         type="file"
                         accept="image/*"
                         className="hidden"
-                        onChange={(e) => {
+                        onChange={async (e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
-                          const reader = new FileReader();
-                          reader.onload = () => {
+                          if (file.size > 5 * 1024 * 1024 || !file.type.startsWith('image/')) return;
+                          try {
+                            const raw = await readFileAsBase64(file);
+                            const compressed = await compressImageDataUrl(raw, 800, 0.85);
                             onElementUpdate(selectedElement.id, {
-                              staticImageUrl: reader.result as string,
+                              staticImageUrl: compressed,
                             });
-                          };
-                          reader.readAsDataURL(file);
+                          } catch (err) {
+                            console.error('Failed to read custom image:', err);
+                          }
                         }}
                       />
                     </label>
@@ -575,7 +606,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   <div className="flex gap-2">
                     <input
                       type="color"
-                      value={selectedElement.style.backgroundColor || '#ffffff'}
+                      value={normalizeHexColor(selectedElement.style.backgroundColor, '#ffffff')}
                       onChange={(e) => onElementUpdate(selectedElement.id, {
                         style: { ...selectedElement.style, backgroundColor: e.target.value },
                       })}
@@ -692,7 +723,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       <div className="flex gap-2">
                         <input
                           type="color"
-                          value={selectedElement.style.color || '#000000'}
+                          value={normalizeHexColor(selectedElement.style.color, '#000000')}
                           onChange={(e) =>
                             onElementUpdate(selectedElement.id, {
                               style: { ...selectedElement.style, color: e.target.value },
@@ -743,13 +774,66 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                             style: { ...selectedElement.style, textTransform: e.target.value as any },
                           })
                         }
-                        className="w-full px-2 py-1 border border-gray-300 rounded text-xs outline-none"
+                        className="w-full px-2 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-xs outline-none"
                       >
                         <option value="none">None</option>
                         <option value="uppercase">UPPERCASE</option>
                         <option value="lowercase">lowercase</option>
                         <option value="capitalize">Capitalize</option>
                       </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-gray-500 mb-1">Font Family</label>
+                      <select
+                        value={selectedElement.style.fontFamily || 'Inter, sans-serif'}
+                        onChange={(e) =>
+                          onElementUpdate(selectedElement.id, {
+                            style: { ...selectedElement.style, fontFamily: e.target.value },
+                          })
+                        }
+                        className="w-full px-2 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-xs outline-none"
+                      >
+                        <option value="Inter, sans-serif">Inter</option>
+                        <option value="'Plus Jakarta Sans', sans-serif">Plus Jakarta Sans</option>
+                        <option value="'DM Sans', sans-serif">DM Sans</option>
+                        <option value="'Playfair Display', serif">Playfair Display</option>
+                        <option value="'Noto Sans Devanagari', sans-serif">Noto Sans Devanagari</option>
+                        <option value="monospace">Monospace</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-gray-500 mb-1">Line Height</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.8"
+                          max="3"
+                          value={selectedElement.style.lineHeight ?? 1.15}
+                          onChange={(e) =>
+                            onElementUpdate(selectedElement.id, {
+                              style: { ...selectedElement.style, lineHeight: parseFloat(e.target.value) || 1.15 },
+                            })
+                          }
+                          className="w-full px-2 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-xs outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-gray-500 mb-1">Letter Spacing</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="-2"
+                          max="10"
+                          value={selectedElement.style.letterSpacing ?? 0}
+                          onChange={(e) =>
+                            onElementUpdate(selectedElement.id, {
+                              style: { ...selectedElement.style, letterSpacing: parseFloat(e.target.value) || 0 },
+                            })
+                          }
+                          className="w-full px-2 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-xs outline-none"
+                        />
+                      </div>
                     </div>
                   </>
                 )}
@@ -839,7 +923,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                             <div className="flex gap-2">
                               <input
                                 type="color"
-                                value={bg}
+                                value={normalizeHexColor(bg, '#cccccc')}
                                 onChange={(e) => updateGradient(true, grad.direction, e.target.value, grad.endColor)}
                                 className="w-8 h-8 rounded-lg border border-gray-300 dark:border-gray-700 cursor-pointer p-0.5 bg-transparent"
                               />
@@ -857,7 +941,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                             <div className="flex gap-2">
                               <input
                                 type="color"
-                                value={grad.endColor}
+                                value={normalizeHexColor(grad.endColor, '#cccccc')}
                                 onChange={(e) => updateGradient(true, grad.direction, grad.startColor, e.target.value)}
                                 className="w-8 h-8 rounded-lg border border-gray-300 dark:border-gray-700 cursor-pointer p-0.5 bg-transparent"
                               />
@@ -908,7 +992,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                             <div className="flex gap-2">
                               <input
                                 type="color"
-                                value={bg}
+                                value={normalizeHexColor(bg, '#cccccc')}
                                 onChange={(e) => updateGradient(false, grad.direction, e.target.value, e.target.value)}
                                 className="w-8 h-8 rounded-lg border border-gray-300 dark:border-gray-700 cursor-pointer p-0.5 bg-transparent"
                               />
@@ -942,6 +1026,56 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     </div>
                   );
                 })()}
+
+                {selectedElement.type === 'image' && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-[10px] text-gray-500 mb-1">Fit Mode</label>
+                      <select
+                        value={selectedElement.style.objectFit || 'cover'}
+                        onChange={(e) =>
+                          onElementUpdate(selectedElement.id, {
+                            style: { ...selectedElement.style, objectFit: e.target.value as any },
+                          })
+                        }
+                        className="w-full px-2 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-xs outline-none"
+                      >
+                        <option value="cover">Cover (Fill crop)</option>
+                        <option value="contain">Contain (Fit inside)</option>
+                        <option value="fill">Stretch (Fill exact)</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-gray-500 mb-1">Border Width</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={selectedElement.style.borderWidth || 0}
+                          onChange={(e) =>
+                            onElementUpdate(selectedElement.id, {
+                              style: { ...selectedElement.style, borderWidth: parseInt(e.target.value, 10) || 0 },
+                            })
+                          }
+                          className="w-full px-2 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-xs outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-gray-500 mb-1">Border Color</label>
+                        <input
+                          type="color"
+                          value={normalizeHexColor(selectedElement.style.borderColor, '#000000')}
+                          onChange={(e) =>
+                            onElementUpdate(selectedElement.id, {
+                              style: { ...selectedElement.style, borderColor: e.target.value },
+                            })
+                          }
+                          className="w-full h-[26px] rounded border border-gray-300 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {(selectedElement.type === 'image' || selectedElement.type === 'shape') && (
                   <div>

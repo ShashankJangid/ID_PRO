@@ -1,68 +1,82 @@
 import { useState, useCallback } from 'react';
 
+interface HistoryState<T> {
+  past: T[];
+  present: T;
+  future: T[];
+}
+
+/**
+ * Pure, React StrictMode-safe undo/redo history hook.
+ * Uses a single atomic state object to avoid nested setState calls inside updaters.
+ */
 export function useDesignerHistory<T>(initialState: T, maxDepth = 30) {
-  const [past, setPast] = useState<T[]>([]);
-  const [present, setPresent] = useState<T>(initialState);
-  const [future, setFuture] = useState<T[]>([]);
+  const [history, setHistory] = useState<HistoryState<T>>({
+    past: [],
+    present: initialState,
+    future: [],
+  });
 
-  const set = useCallback((newState: T | ((prev: T) => T), commitToHistory = true) => {
-    setPresent((prev) => {
-      const resolvedState = typeof newState === 'function' ? (newState as Function)(prev) : newState;
-      if (resolvedState === prev) return prev;
+  const set = useCallback(
+    (newState: T | ((prev: T) => T), commitToHistory = true) => {
+      setHistory((curr) => {
+        const resolved =
+          typeof newState === 'function' ? (newState as (prev: T) => T)(curr.present) : newState;
+        if (resolved === curr.present) return curr;
 
-      if (commitToHistory) {
-        setPast((p) => {
-          const nextPast = [...p, prev];
-          if (nextPast.length > maxDepth) {
-            nextPast.shift();
-          }
-          return nextPast;
-        });
-        setFuture([]);
-      }
-      return resolvedState;
-    });
-  }, [maxDepth]);
+        if (!commitToHistory) {
+          return { ...curr, present: resolved };
+        }
+
+        const nextPast = [...curr.past, curr.present];
+        if (nextPast.length > maxDepth) {
+          nextPast.shift();
+        }
+        return {
+          past: nextPast,
+          present: resolved,
+          future: [],
+        };
+      });
+    },
+    [maxDepth]
+  );
 
   const undo = useCallback(() => {
-    if (past.length === 0) return;
-    setPast((p) => {
-      const nextPast = [...p];
-      const previous = nextPast.pop()!;
-      setPresent((pres) => {
-        setFuture((f) => [pres, ...f]);
-        return previous;
-      });
-      return nextPast;
+    setHistory((curr) => {
+      if (curr.past.length === 0) return curr;
+      const previous = curr.past[curr.past.length - 1];
+      return {
+        past: curr.past.slice(0, -1),
+        present: previous,
+        future: [curr.present, ...curr.future],
+      };
     });
-  }, [past]);
+  }, []);
 
   const redo = useCallback(() => {
-    if (future.length === 0) return;
-    setFuture((f) => {
-      const nextFuture = [...f];
-      const next = nextFuture.shift()!;
-      setPresent((pres) => {
-        setPast((p) => [...p, pres]);
-        return next;
-      });
-      return nextFuture;
+    setHistory((curr) => {
+      if (curr.future.length === 0) return curr;
+      const next = curr.future[0];
+      return {
+        past: [...curr.past, curr.present],
+        present: next,
+        future: curr.future.slice(1),
+      };
     });
-  }, [future]);
+  }, []);
 
   const reset = useCallback((state: T) => {
-    setPast([]);
-    setPresent(state);
-    setFuture([]);
+    setHistory({ past: [], present: state, future: [] });
   }, []);
 
   return {
-    state: present,
+    state: history.present,
     set,
     undo,
     redo,
     reset,
-    canUndo: past.length > 0,
-    canRedo: future.length > 0,
+    canUndo: history.past.length > 0,
+    canRedo: history.future.length > 0,
   };
 }

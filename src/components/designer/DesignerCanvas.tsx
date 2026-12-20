@@ -1,6 +1,7 @@
 import React, { useRef, useEffect } from 'react';
 import CardRenderer from '../CardRenderer';
 import type { CardElement, CardTemplate, Organization } from '@/types';
+import { parseLineHeightMultiplier } from '@/lib/format-utils';
 
 interface DesignerCanvasProps {
   currentTemplate: CardTemplate;
@@ -16,6 +17,7 @@ interface DesignerCanvasProps {
   onResizeStart: (e: React.MouseEvent, elId: string, handle: string) => void;
   onMouseMove: (e: React.MouseEvent) => void;
   onMouseUp: () => void;
+  onDeselect?: () => void;
 }
 
 const DesignerCanvas: React.FC<DesignerCanvasProps> = ({
@@ -32,6 +34,7 @@ const DesignerCanvas: React.FC<DesignerCanvasProps> = ({
   onResizeStart,
   onMouseMove,
   onMouseUp,
+  onDeselect,
 }) => {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
 
@@ -51,6 +54,11 @@ const DesignerCanvas: React.FC<DesignerCanvasProps> = ({
       onMouseMove={onMouseMove}
       onMouseUp={onMouseUp}
       onMouseLeave={onMouseUp}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget || e.target === innerCardRef.current) {
+          onDeselect?.();
+        }
+      }}
       ref={canvasContainerRef}
     >
       <div
@@ -106,8 +114,13 @@ const DesignerCanvas: React.FC<DesignerCanvasProps> = ({
                 top: el.y * zoom,
                 width: el.width * zoom,
                 height: el.type === 'text'
-                  ? Math.max(el.height * zoom, Math.ceil(((el.style.fontSize || 14) * (el.style.lineHeight || 1.4)) * zoom))
+                  ? Math.max(
+                      el.height * zoom,
+                      Math.ceil((el.style?.fontSize || 14) * parseLineHeightMultiplier(el.style?.lineHeight, 1.4) * zoom)
+                    )
                   : el.height * zoom,
+                transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                transformOrigin: 'top left',
                 zIndex: (el.zIndex || 1) + 1000, // Always above card content
                 pointerEvents: 'auto',
               }}

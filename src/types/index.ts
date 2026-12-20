@@ -43,7 +43,7 @@ export interface CardElement {
   id: string; type: ElementType; field?: DataField; staticText?: string;
   label: string; x: number; y: number; width: number; height: number;
   style: ElementStyle;
-  imageSource?: 'photo' | 'logo' | 'signature1' | 'signature2' | 'background' | 'custom' | 'asset';
+  imageSource?: 'photo' | 'logo' | 'signature1' | 'signature2' | 'background' | 'custom' | 'asset' | `logo_${string}` | `signature_${string}` | `asset_${string}`;
   /** For dynamic assets: index into organization.assets[] */
   assetIndex?: number;
   /** For dynamic signatures: index into organization.signatures[] */

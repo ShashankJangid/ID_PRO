@@ -2,6 +2,8 @@ import React, { useMemo } from 'react';
 import { QRCodeCanvas } from 'qrcode.react';
 import type { CardTemplate, CardData, CardElement, Organization, QRFieldKey } from '@/types';
 import { getFieldValue } from '@/store';
+import { encodeCode128B } from '@/lib/barcode';
+import { parseLineHeightMultiplier } from '@/lib/format-utils';
 
 /** Helper to measure text width using a HTML5 canvas */
 function measureTextWidth(text: string, font: string): number {
@@ -19,18 +21,20 @@ function getFittedFontSize(
   maxWidth: number,
   originalSize: number,
   fontWeight: string,
-  fontFamily: string
+  fontFamily: string,
+  letterSpacing: number = 0
 ): number {
   if (!maxWidth || maxWidth <= 0 || !text) return originalSize;
   let size = originalSize;
-  const minSize = 6; // Do not go below 6px
+  const minSize = 6;
   while (size > minSize) {
     const fontStr = `${fontWeight} ${size}px ${fontFamily}`;
-    const measuredWidth = measureTextWidth(text, fontStr);
+    const extraWidth = letterSpacing > 0 ? letterSpacing * Math.max(0, text.length - 1) : 0;
+    const measuredWidth = measureTextWidth(text, fontStr) + extraWidth;
     if (measuredWidth <= maxWidth) {
       return size;
     }
-    size -= 0.5; // step down by 0.5px
+    size -= 0.5;
   }
   return minSize;
 }
@@ -56,18 +60,27 @@ export function getImageUrl(
   const src = el.imageSource;
   if (!src) return el.staticImageUrl || null;
 
-  // Dynamic indexed sources: logo_N, signature_N, asset_N
+  // Dynamic keyed or indexed sources: logo_N, signature_N, asset_N
   if (src.startsWith('logo_')) {
-    const idx = parseInt(src.split('_')[1]);
-    return organization.logos?.[idx]?.data || null;
+    const token = src.slice(5);
+    const byKey = organization.logos?.find((l) => l.key === token);
+    if (byKey?.data) return byKey.data;
+    const idx = parseInt(token, 10);
+    return Number.isInteger(idx) && idx >= 0 ? (organization.logos?.[idx]?.data || null) : null;
   }
   if (src.startsWith('signature_')) {
-    const idx = parseInt(src.split('_')[1]);
-    return organization.signatures?.[idx]?.data || null;
+    const token = src.slice(10);
+    const byKey = organization.signatures?.find((s) => s.key === token);
+    if (byKey?.data) return byKey.data;
+    const idx = parseInt(token, 10);
+    return Number.isInteger(idx) && idx >= 0 ? (organization.signatures?.[idx]?.data || null) : null;
   }
   if (src.startsWith('asset_')) {
-    const idx = parseInt(src.split('_')[1]);
-    return organization.assets?.[idx]?.data || null;
+    const token = src.slice(6);
+    const byKey = organization.assets?.find((a) => a.key === token);
+    if (byKey?.data) return byKey.data;
+    const idx = parseInt(token, 10);
+    return Number.isInteger(idx) && idx >= 0 ? (organization.assets?.[idx]?.data || null) : null;
   }
 
   switch (src) {
@@ -94,14 +107,12 @@ function getQRFieldValue(
     case 'orgPhone': return org.phone || '';
     case 'orgEmail': return org.email || '';
     case 'orgWebsite': return org.website || '';
-    // All person fields live on cardData
     default: return (cardData as Record<string, string | undefined>)[key] || '';
   }
 }
 
 /**
- * Build the QR code string.
- * Format: "Label: Value / Label: Value / ..."  (single line, ' / ' separator)
+ * Build the QR code string preserving original casing (so URLs, emails, and case-sensitive IDs stay valid).
  * Falls back to card code/name if nothing is selected or all values are empty.
  */
 export function buildQRData(
@@ -127,31 +138,31 @@ export function buildQRData(
 
   if (parts.length === 0) {
     // Absolute fallback — never return empty string
-    const fallback = cardData.code || cardData.name || 'ID Card';
-    return fallback.toUpperCase();
+    return (cardData.code || cardData.name || 'ID Card').trim();
   }
 
-  // Join values by "  /  " and convert everything to UPPERCASE
-  return parts.join('  /  ').toUpperCase();
+  // Join values cleanly preserving case
+  return parts.join(' / ');
 }
 
 /** Render a single card element */
 function renderElement(
   el: CardElement,
   cardData: CardData,
-  org: Organization
+  org: Organization,
+  isExport: boolean
 ): React.ReactNode {
   const value = el.field ? getFieldValue(cardData, el.field, org) : '';
-  const displayText = el.staticText || value || (el.field ? `[${el.label}]` : '');
+  const displayText = el.staticText || value || (!isExport && el.field ? `[${el.label}]` : '');
   const imgUrl = el.imageSource ? getImageUrl(el, cardData, org) : (el.staticImageUrl || null);
 
   const baseStyle: React.CSSProperties = {
     position: 'absolute',
-    left: Math.round(el.x),
-    top: Math.round(el.y),
-    width: Math.round(el.width),
-    height: el.type === 'text' ? 'auto' : Math.round(el.height),
-    minHeight: el.type === 'text' ? Math.round(el.height) : undefined,
+    left: el.x,
+    top: el.y,
+    width: el.width,
+    height: el.type === 'text' ? 'auto' : el.height,
+    minHeight: el.type === 'text' ? el.height : undefined,
     zIndex: el.zIndex || 1,
     transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
     transformOrigin: 'top left',
@@ -161,7 +172,7 @@ function renderElement(
     boxSizing: 'border-box',
   };
 
-  const s = el.style;
+  const s = el.style || {};
 
   switch (el.type) {
     case 'text': {
@@ -170,24 +181,20 @@ function renderElement(
       const fontFamily = s.fontFamily || 'Inter, sans-serif';
       const fontWeight = s.fontWeight || '400';
 
+      // Apply textTransform BEFORE measuring so uppercase widths aren't underestimated
+      const measuredText =
+        s.textTransform === 'uppercase'
+          ? displayText.toUpperCase()
+          : s.textTransform === 'lowercase'
+            ? displayText.toLowerCase()
+            : displayText;
+
       const paddingX = s.backgroundColor ? 16 : 0;
       const maxWidth = el.width ? el.width - paddingX : 0;
 
       const fittedFontSize = isAutoScalingField && maxWidth > 0
-        ? getFittedFontSize(displayText, maxWidth, originalFontSize, fontWeight, fontFamily)
+        ? getFittedFontSize(measuredText, maxWidth, originalFontSize, fontWeight, fontFamily, s.letterSpacing)
         : originalFontSize;
-
-      const resolveLineHeight = () => {
-        const lh = s.lineHeight;
-        if (!lh) return '1.15';
-        const lhStr = String(lh).trim();
-        if (lhStr.endsWith('px')) return lhStr;
-        if (lhStr === 'normal') return '1.15';
-        const val = parseFloat(lhStr);
-        if (isNaN(val)) return '1.15';
-        const scaleFactor = lhStr.endsWith('%') ? val / 100 : val;
-        return String(scaleFactor);
-      };
 
       const textStyle: React.CSSProperties = {
         ...baseStyle,
@@ -197,11 +204,13 @@ function renderElement(
         color: s.color || '#000',
         textAlign: (s.textAlign as any) || 'left',
         letterSpacing: s.letterSpacing,
-        lineHeight: resolveLineHeight(),
+        lineHeight: String(parseLineHeightMultiplier(s.lineHeight, 1.15)),
         textTransform: s.textTransform || 'none',
         display: 'block',
         wordBreak: isAutoScalingField ? 'keep-all' : 'break-word',
         whiteSpace: isAutoScalingField ? 'nowrap' : 'pre-wrap',
+        overflow: isAutoScalingField ? 'hidden' : 'visible',
+        textOverflow: isAutoScalingField ? 'ellipsis' : undefined,
         backgroundColor: s.backgroundColor || 'transparent',
         borderRadius: s.borderRadius,
         padding: s.backgroundColor ? '4px 8px' : 0,
@@ -215,6 +224,7 @@ function renderElement(
 
     case 'image': {
       if (imgUrl) {
+        const isRemoteHttp = /^https?:\/\//i.test(imgUrl);
         const imgStyle = {
           ...baseStyle,
           objectFit: (s.objectFit as any) || 'cover',
@@ -228,11 +238,12 @@ function renderElement(
             key={el.id}
             src={imgUrl}
             alt={el.label}
-            crossOrigin="anonymous"
+            crossOrigin={isExport && isRemoteHttp ? 'anonymous' : undefined}
             style={imgStyle}
           />
         );
       }
+      if (isExport) return null;
       return (
         <div
           key={el.id}
@@ -268,6 +279,7 @@ function renderElement(
               ? s.borderRadius || 12
               : s.borderRadius || 0,
         boxShadow: s.shadow,
+        border: s.borderWidth ? `${s.borderWidth}px solid ${s.borderColor || '#000'}` : undefined,
       };
       return <div key={el.id} style={shapeStyle} />;
     }
@@ -298,22 +310,35 @@ function renderElement(
     }
 
     case 'barcode': {
+      const barcodeData = value || el.staticText || cardData.code || '000000';
+      const encoded = encodeCode128B(barcodeData);
       return (
         <div
           key={el.id}
-          data-element-type="text"
+          data-element-type="barcode"
           style={{
             ...baseStyle,
             backgroundColor: s.backgroundColor || '#fff',
             display: 'flex',
-            alignItems: 'center',
+            flexDirection: 'column',
+            alignItems: 'stretch',
             justifyContent: 'center',
-            fontSize: 10,
-            color: '#666',
-            fontFamily: 'monospace',
+            overflow: 'hidden',
+            padding: '4px 4px 2px',
           }}
         >
-          ||| || ||| | || |||| ||
+          <svg
+            viewBox={`0 0 ${encoded.totalModules} 60`}
+            preserveAspectRatio="none"
+            style={{ width: '100%', height: '100%', display: 'block' }}
+            shapeRendering="crispEdges"
+            aria-label={`Barcode ${encoded.text}`}
+          >
+            <rect x="0" y="0" width={encoded.totalModules} height="60" fill={s.backgroundColor || '#ffffff'} />
+            {encoded.bars.map((bar, i) => (
+              <rect key={i} x={bar.x} y="0" width={bar.width} height="60" fill={s.color || '#000000'} />
+            ))}
+          </svg>
         </div>
       );
     }
@@ -333,7 +358,7 @@ const CardRenderer: React.FC<CardRendererProps> = ({
   style = {},
   isExport = false,
 }) => {
-  const elements = side === 'front' ? template.frontElements : template.backElements;
+  const elements = (side === 'front' ? template.frontElements : template.backElements) || [];
 
   const bgImage = side === 'front'
     ? template.backgroundImage
@@ -385,6 +410,10 @@ const CardRenderer: React.FC<CardRendererProps> = ({
       );
     }
 
+    if (canvaEmbedUrl && isExport) {
+      console.warn('[ID Card Export] Canva background cannot be captured in exports. Use a static background image instead.');
+    }
+
     if (bgImage) {
       const bgStyle: React.CSSProperties = {
         position: 'absolute',
@@ -404,7 +433,7 @@ const CardRenderer: React.FC<CardRendererProps> = ({
         <img
           src={bgImage}
           alt="card background"
-          crossOrigin="anonymous"
+          crossOrigin={isExport && /^https?:\/\//i.test(bgImage) ? 'anonymous' : undefined}
           style={bgStyle}
         />
       );
@@ -417,7 +446,7 @@ const CardRenderer: React.FC<CardRendererProps> = ({
     <div className={`id-card-render ${className}`.trim()} style={cardStyle}>
       {/* Background — Canva Embed Iframe, Cached Background, or Static Image */}
       {renderBackground()}
-      {elements.map((el) => renderElement(el, cardData, organization))}
+      {elements.map((el) => renderElement(el, cardData, organization, isExport))}
     </div>
   );
 };

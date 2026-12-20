@@ -1,5 +1,5 @@
 import React from 'react';
-import { Type, Image, Shapes, QrCode, Undo2, Redo2, Building2 } from 'lucide-react';
+import { Type, Image, Shapes, QrCode, Barcode, Undo2, Redo2, Building2 } from 'lucide-react';
 import type { CardElement } from '@/types';
  
 interface DesignerToolbarProps {
@@ -63,6 +63,14 @@ const DesignerToolbar: React.FC<DesignerToolbarProps> = ({
         <QrCode className="w-5 h-5 mb-1" />
         <span className="text-[9px] font-semibold">QR Code</span>
       </button>
+      <button
+        onClick={() => onAddElement('barcode')}
+        className="w-16 py-2 flex flex-col items-center justify-center rounded-lg text-gray-600 dark:text-gray-300 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 active:scale-95 transition-all"
+        title="Add Barcode (Code 128)"
+      >
+        <Barcode className="w-5 h-5 mb-1" />
+        <span className="text-[9px] font-semibold">Barcode</span>
+      </button>
 
       <div className="w-12 h-px bg-gray-200/10 my-1" />
 
@@ -100,7 +108,7 @@ const DesignerToolbar: React.FC<DesignerToolbarProps> = ({
       </button>
       <span className="text-[10px] text-gray-500 dark:text-gray-400 font-bold my-0.5">{Math.round(zoom * 100)}%</span>
       <button
-        onClick={() => onZoomChange(Math.min(3, zoom + 0.1))}
+        onClick={() => onZoomChange(Math.min(2, zoom + 0.1))}
         className="w-16 py-1 flex flex-col items-center justify-center rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-500/15 transition-all active:scale-95"
         title="Zoom In"
       >

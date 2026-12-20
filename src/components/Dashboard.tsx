@@ -38,6 +38,10 @@ const Dashboard: React.FC = () => {
     [templates, activeTemplateId]
   );
 
+  const hasImportedData =
+    cardDataList.length > 1 ||
+    (cardDataList.length === 1 && Boolean(cardDataList[0]?.code) && cardDataList[0].code !== 'DEMO-001');
+
   const steps = [
     {
       id: 'org',
@@ -63,7 +67,7 @@ const Dashboard: React.FC = () => {
       desc: 'Upload Excel/CSV files, connect your ERP API, or enter card details manually.',
       icon: Database,
       color: 'amber',
-      done: cardDataList.length > 1,
+      done: hasImportedData,
       action: () => setActiveTab('data'),
     },
     {
@@ -72,14 +76,14 @@ const Dashboard: React.FC = () => {
       desc: 'Preview your cards and export as PDF, PNG, or print directly.',
       icon: Eye,
       color: 'primary',
-      done: false,
+      done: hasSetup && !!activeTemplateId && hasImportedData,
       action: () => setActiveTab('preview'),
     },
   ];
 
   const doneCount = steps.filter((s) => s.done).length;
-  const allPrereqsDone = hasSetup && !!activeTemplateId && cardDataList.length > 0;
-  const progressPct = allPrereqsDone ? 100 : (doneCount / steps.length) * 100;
+  const allPrereqsDone = hasSetup && !!activeTemplateId && hasImportedData;
+  const progressPct = (doneCount / steps.length) * 100;
 
   const colorMap: Record<string, { bg: string; icon: string; ring: string; bar: string }> = {
     purple:  { bg: 'bg-purple-500/10 dark:bg-purple-500/15', icon: 'text-purple-600 dark:text-purple-400', ring: 'ring-purple-500/20', bar: 'bg-purple-500' },
@@ -141,6 +145,9 @@ const Dashboard: React.FC = () => {
                       importFullProjectBackup(text);
                     }
                   };
+                  reader.onerror = () => {
+                    useAppStore.getState().showToast('Failed to read backup file', 'error');
+                  };
                   reader.readAsText(file);
                   e.target.value = '';
                 }}
@@ -169,7 +176,7 @@ const Dashboard: React.FC = () => {
               <div className={`absolute top-0 left-0 right-0 h-0.5 ${c.bar}`} />
               <div className="flex items-start gap-3">
                 <div className={`w-9 h-9 ${c.bg} ring-4 ${c.ring} rounded-xl flex items-center justify-center flex-shrink-0`}>
-                  <Icon className={`w-4.5 h-4.5 ${c.icon}`} />
+                  <Icon className={`w-5 h-5 ${c.icon}`} />
                 </div>
                 <div>
                   <p className="text-xl font-bold text-gray-900 dark:text-white leading-none">{value}</p>
@@ -185,7 +192,7 @@ const Dashboard: React.FC = () => {
       {/* ── Quick Start Steps ── */}
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-base font-bold text-gray-900 dark:text-white">Quick Start Guide</h2>
-        {hasSetup && !!activeTemplateId && cardDataList.length > 0 ? (
+        {allPrereqsDone ? (
           <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-3 py-1 rounded-full flex items-center gap-1 shadow-2xs border border-emerald-200 dark:border-emerald-800">
             🎉 Setup Complete — Ready to Export!
           </span>
@@ -239,7 +246,7 @@ const Dashboard: React.FC = () => {
                 {/* Step number / icon */}
                 <div
                   className={`w-11 h-11 rounded-xl flex items-center justify-center flex-shrink-0 transition-all
-                    ${step.done ? 'bg-emerald-500/15 dark:bg-emerald-500/25' : isCurrent ? `${c.bg} ring-4 ${c.ring} ${isCurrent ? 'animate-pulse' : ''}` : 'bg-slate-500/10 dark:bg-white/5'}
+                    ${step.done ? 'bg-emerald-500/15 dark:bg-emerald-500/25' : isCurrent ? `${c.bg} ring-4 ${c.ring} animate-pulse` : 'bg-slate-500/10 dark:bg-white/5'}
                   `}
                 >
                   {step.done ? (

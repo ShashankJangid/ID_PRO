@@ -143,8 +143,8 @@ export function useDragResize({
               break;
             }
           }
-          newX = snappedLeft;
-          newW = dragStartDims.width + (dragStartDims.x - newX);
+          newX = Math.min(maxLeft, snappedLeft);
+          newW = Math.max(MIN_SIZE, dragStartDims.width + (dragStartDims.x - newX));
         }
 
         // 2. Resize vertically
@@ -183,8 +183,8 @@ export function useDragResize({
               break;
             }
           }
-          newY = snappedTop;
-          newH = dragStartDims.height + (dragStartDims.y - newY);
+          newY = Math.min(maxTop, snappedTop);
+          newH = Math.max(MIN_SIZE, dragStartDims.height + (dragStartDims.y - newY));
         }
 
         setGuides(newGuides);
@@ -198,11 +198,10 @@ export function useDragResize({
         // ─── TRANSLATION (DRAG MOVE) ───
         let x = (e.clientX - rect.left) / zoom - dragOffset.x;
         let y = (e.clientY - rect.top) / zoom - dragOffset.y;
-        x = Math.max(0, Math.round(x));
-        y = Math.max(0, Math.round(y));
-
         const elW = dragged.width;
         const elH = dragged.height;
+        x = Math.min(Math.max(0, Math.round(x)), Math.max(0, cardW - elW));
+        y = Math.min(Math.max(0, Math.round(y)), Math.max(0, cardH - elH));
 
         const newGuides: { x?: number; y?: number }[] = [];
 

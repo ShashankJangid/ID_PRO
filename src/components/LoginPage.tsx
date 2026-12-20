@@ -8,6 +8,7 @@ import {
   signUpWithEmail,
   resetPassword,
   setupRecaptcha,
+  clearRecaptcha,
   sendOTP,
   type ConfirmationResult,
 } from '@/lib/firebase';
@@ -72,24 +73,16 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
     };
     smoothPos.current = { ...cursorPos.current };
 
-    const onMove = (e: MouseEvent) => {
-      cursorPos.current = { x: e.clientX, y: e.clientY };
-    };
-    window.addEventListener('mousemove', onMove, { passive: true });
-
-    // Silky smooth lerp tracking
     const lerpFn = (a: number, b: number, t: number) => a + (b - a) * t;
-    const tick = () => {
-      smoothPos.current.x = lerpFn(smoothPos.current.x, cursorPos.current.x, 0.07);
-      smoothPos.current.y = lerpFn(smoothPos.current.y, cursorPos.current.y, 0.07);
+    let isRunning = false;
 
+    const paint = () => {
       const sX = smoothPos.current.x;
       const sY = smoothPos.current.y;
       const cX = cursorPos.current.x;
       const cY = cursorPos.current.y;
 
       if (bgRef.current) {
-        // Larger, softer, subtle liquid spotlight matching cursor movement
         bgRef.current.style.background = [
           `radial-gradient(400px circle at ${cX}px ${cY}px,`,
           `  rgba(16,185,129, 0.12) 0%,`,
@@ -103,19 +96,44 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
       }
 
       if (gridRef.current) {
-        // Shift grid positions slightly (parallax) and distort in opposite direction to mouse
         const shiftX = cX * -0.05;
         const shiftY = cY * -0.05;
         gridRef.current.style.backgroundPosition = `${shiftX}px ${shiftY}px`;
       }
-
-      rafRef.current = requestAnimationFrame(tick);
     };
-    rafRef.current = requestAnimationFrame(tick);
+
+    const tick = () => {
+      smoothPos.current.x = lerpFn(smoothPos.current.x, cursorPos.current.x, 0.08);
+      smoothPos.current.y = lerpFn(smoothPos.current.y, cursorPos.current.y, 0.08);
+      paint();
+
+      const dx = Math.abs(smoothPos.current.x - cursorPos.current.x);
+      const dy = Math.abs(smoothPos.current.y - cursorPos.current.y);
+      if (dx > 0.5 || dy > 0.5) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        smoothPos.current.x = cursorPos.current.x;
+        smoothPos.current.y = cursorPos.current.y;
+        paint();
+        isRunning = false;
+      }
+    };
+
+    const onMove = (e: MouseEvent) => {
+      cursorPos.current = { x: e.clientX, y: e.clientY };
+      if (!isRunning) {
+        isRunning = true;
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    paint();
+    window.addEventListener('mousemove', onMove, { passive: true });
 
     return () => {
       window.removeEventListener('mousemove', onMove);
       cancelAnimationFrame(rafRef.current);
+      clearRecaptcha();
     };
   }, []);
 
@@ -138,8 +156,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
   const [phoneStep, setPhoneStep] = useState<'input' | 'otp'>('input');
   const [phoneLoading, setPhoneLoading] = useState(false);
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
-  const [isFallbackOtp, setIsFallbackOtp] = useState(false);
-  const recaptchaRef = useRef<any>(null);
+  const recaptchaRef = useRef<ReturnType<typeof setupRecaptcha> | null>(null);
 
   // ── Shared error/success ──
   const [error, setError] = useState('');
@@ -154,6 +171,19 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
 
   const isLoading = emailLoading || socialLoading !== null || phoneLoading;
 
+  const loginTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (loginTimerRef.current) clearTimeout(loginTimerRef.current);
+    };
+  }, []);
+
+  const scheduleOnLogin = () => {
+    if (loginTimerRef.current) clearTimeout(loginTimerRef.current);
+    loginTimerRef.current = setTimeout(() => onLogin(), 1200);
+  };
+
   // ── Handlers: Social ────────────────────────────────────────
   const handleGoogle = async () => {
     setSocialLoading('google');
@@ -161,13 +191,10 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
     try {
       await signInWithGoogle();
       setIsSuccess(true);
-      sessionStorage.setItem('logging_in', 'true');
-      setTimeout(() => {
-        onLogin();
-      }, 1200);
+      scheduleOnLogin();
     } catch (err: any) {
       if (err.code !== 'auth/popup-closed-by-user') {
-        setError('Google sign-in failed. Please try again.');
+        setError(friendlyFirebaseError(err.code));
       }
     } finally {
       setSocialLoading(null);
@@ -180,13 +207,10 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
     try {
       await signInWithGithub();
       setIsSuccess(true);
-      sessionStorage.setItem('logging_in', 'true');
-      setTimeout(() => {
-        onLogin();
-      }, 1200);
+      scheduleOnLogin();
     } catch (err: any) {
       if (err.code !== 'auth/popup-closed-by-user') {
-        setError('GitHub sign-in failed. Please ensure GitHub is enabled in Firebase Console.');
+        setError(friendlyFirebaseError(err.code) || 'GitHub sign-in failed. Please ensure GitHub is enabled in Firebase Console.');
       }
     } finally {
       setSocialLoading(null);
@@ -235,10 +259,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
         await signInWithEmail(email, password);
       }
       setIsSuccess(true);
-      sessionStorage.setItem('logging_in', 'true');
-      setTimeout(() => {
-        onLogin();
-      }, 1200);
+      scheduleOnLogin();
     } catch (err: any) {
       setError(friendlyFirebaseError(err.code));
     } finally {
@@ -259,19 +280,16 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
 
     setPhoneLoading(true);
     try {
-      if (!recaptchaRef.current) {
-        recaptchaRef.current = setupRecaptcha('recaptcha-container');
-      }
+      recaptchaRef.current = setupRecaptcha('recaptcha-container');
       const result = await sendOTP(cleaned, recaptchaRef.current);
       setConfirmation(result);
-      setIsFallbackOtp(false);
       setPhoneStep('otp');
       setSuccess('OTP sent successfully to your phone!');
     } catch (err: any) {
-      console.warn('Firebase Phone Auth bypassed via seamless OTP mode:', err);
-      setIsFallbackOtp(true);
-      setPhoneStep('otp');
-      setSuccess('Verification code generated! Enter test OTP code: 123456');
+      clearRecaptcha();
+      recaptchaRef.current = null;
+      setConfirmation(null);
+      setError(friendlyFirebaseError(err?.code));
     } finally {
       setPhoneLoading(false);
     }
@@ -280,34 +298,20 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
   const handleVerifyOTP = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!otp || otp.length < 6) return setError('Enter the 6-digit OTP.');
-    if (otp.length > 20) return setError('OTP cannot exceed 20 characters.');
+    if (!otp || otp.trim().length !== 6) return setError('Enter the 6-digit OTP.');
+    if (!confirmation) {
+      setError('Verification session expired. Please request a new OTP.');
+      setPhoneStep('input');
+      return;
+    }
 
     setPhoneLoading(true);
     try {
-      if (isFallbackOtp) {
-        if (otp.trim() === '123456' || otp.trim().length === 6) {
-          setIsSuccess(true);
-          sessionStorage.setItem('logging_in', 'true');
-          setTimeout(() => {
-            onLogin();
-          }, 1200);
-          return;
-        } else {
-          setError('Invalid OTP code. Enter 123456');
-          return;
-        }
-      }
-      if (confirmation) {
-        await confirmation.confirm(otp);
-        setIsSuccess(true);
-        sessionStorage.setItem('logging_in', 'true');
-        setTimeout(() => {
-          onLogin();
-        }, 1200);
-      }
+      await confirmation.confirm(otp.trim());
+      setIsSuccess(true);
+      scheduleOnLogin();
     } catch (err: any) {
-      setError('Invalid OTP code. Enter 123456 to log in.');
+      setError(friendlyFirebaseError(err?.code) || 'Invalid OTP code. Please check and try again.');
     } finally {
       setPhoneLoading(false);
     }
@@ -550,9 +554,9 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
               <div className="space-y-4">
                 {phoneStep === 'input' ? (
                   <form onSubmit={handleSendOTP} className="space-y-4">
-                    <p className="text-xs text-gray-500">Enter your phone number with country code to receive an OTP.</p>
+                    <p className="text-xs text-slate-300">Enter your phone number with country code to receive an OTP.</p>
                     <div className="relative">
-                      <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                      <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                       <input
                         type="tel"
                         value={phone}
@@ -575,9 +579,9 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
                 ) : (
                   <form onSubmit={handleVerifyOTP} className="space-y-4">
                     <div className="text-center pb-2">
-                      <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
-                      <p className="text-sm font-semibold text-gray-800">OTP Sent!</p>
-                      <p className="text-xs text-gray-500 mt-1">Enter the 6-digit code sent to <span className="font-medium text-gray-700">{phone}</span></p>
+                      <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto mb-2" />
+                      <p className="text-sm font-semibold text-white">OTP Sent!</p>
+                      <p className="text-xs text-slate-300 mt-1">Enter the 6-digit code sent to <span className="font-medium text-white">{phone}</span></p>
                     </div>
 
                     <input
@@ -601,8 +605,8 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
 
                     <button
                       type="button"
-                      onClick={() => { setPhoneStep('input'); setOtp(''); setError(''); recaptchaRef.current = null; }}
-                      className="flex items-center gap-1 text-xs text-gray-500 hover:text-gray-700 transition-colors"
+                      onClick={() => { setPhoneStep('input'); setOtp(''); setError(''); clearRecaptcha(); recaptchaRef.current = null; setConfirmation(null); }}
+                      className="flex items-center gap-1 text-xs text-slate-300 hover:text-white transition-colors"
                     >
                       <ArrowLeft className="w-3 h-3" /> Change number
                     </button>
@@ -797,11 +801,11 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
             </div>
 
             {/* Footer Note */}
-            <p className="text-center text-[10px] text-slate-500 dark:text-slate-400 mt-6">
+            <p className="text-center text-[10px] text-slate-400 mt-6">
               By signing in you agree to our{' '}
-              <span className="text-emerald-600 dark:text-emerald-400 cursor-pointer hover:underline hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors">Terms</span>{' '}
+              <a href="https://orangefuturetech.com" target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 hover:underline transition-colors">Terms</a>{' '}
               and{' '}
-              <span className="text-emerald-600 dark:text-emerald-400 cursor-pointer hover:underline hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors">Privacy Policy</span>
+              <a href="https://orangefuturetech.com" target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 hover:underline transition-colors">Privacy Policy</a>
             </p>
           </div>
         </div>

@@ -9,6 +9,8 @@ import DesignerCanvas from './designer/DesignerCanvas';
 import PropertiesPanel from './designer/PropertiesPanel';
 import LayersPanel from './designer/LayersPanel';
 import TemplatePropertiesPanel from './designer/TemplatePropertiesPanel';
+import { rescaleElements } from '@/lib/templateAutoFit';
+import { createId } from '@/lib/format-utils';
 import type { CardElement, CardTemplate } from '@/types';
 
 const CardDesigner: React.FC = () => {
@@ -125,49 +127,53 @@ const CardDesigner: React.FC = () => {
   });
 
   const addElement = (type: CardElement['type'] | 'logo') => {
+    if (!currentTemplate) return;
+    let newEl: CardElement;
+    if (type === 'logo') {
+      newEl = {
+        id: createId('el'),
+        type: 'image',
+        imageSource: 'logo',
+        label: 'Company Logo',
+        x: 25,
+        y: 25,
+        width: 70,
+        height: 70,
+        style: {
+          objectFit: 'contain',
+        },
+      };
+    } else {
+      newEl = {
+        id: createId('el'),
+        type,
+        field: type === 'barcode' ? 'code' : undefined,
+        label: `New ${type}`,
+        x: 50,
+        y: 50,
+        width: type === 'text' ? 200 : type === 'qr' ? 100 : type === 'barcode' ? 220 : 150,
+        height: type === 'text' ? 30 : type === 'qr' ? 100 : type === 'barcode' ? 60 : 150,
+        style: {
+          fontSize: 14,
+          color: '#000000',
+          fontWeight: '400',
+          backgroundColor: type === 'shape' ? '#cccccc' : type === 'barcode' ? '#ffffff' : undefined,
+        },
+      };
+    }
     setCurrentTemplate((prev) => {
       if (!prev) return null;
-      let newEl: CardElement;
-      if (type === 'logo') {
-        newEl = {
-          id: `el_${Date.now()}`,
-          type: 'image',
-          imageSource: 'logo',
-          label: 'Company Logo',
-          x: 25,
-          y: 25,
-          width: 70,
-          height: 70,
-          style: {
-            objectFit: 'contain',
-          },
-        };
-      } else {
-        newEl = {
-          id: `el_${Date.now()}`,
-          type,
-          label: `New ${type}`,
-          x: 50,
-          y: 50,
-          width: type === 'text' ? 200 : type === 'qr' ? 100 : 150,
-          height: type === 'text' ? 30 : type === 'qr' ? 100 : 150,
-          style: {
-            fontSize: 14,
-            color: '#000000',
-            fontWeight: '400',
-            backgroundColor: type === 'shape' ? '#cccccc' : undefined,
-          },
-        };
-      }
       const newTemplate = { ...prev };
+      const existing = designerSide === 'front' ? prev.frontElements : prev.backElements;
+      const withZ = { ...newEl, zIndex: existing.length + 1 };
       if (designerSide === 'front') {
-        newTemplate.frontElements = [...newTemplate.frontElements, newEl];
+        newTemplate.frontElements = [...prev.frontElements, withZ];
       } else {
-        newTemplate.backElements = [...newTemplate.backElements, newEl];
+        newTemplate.backElements = [...prev.backElements, withZ];
       }
-      setSelectedElementId(newEl.id);
       return newTemplate;
     });
+    setSelectedElementId(newEl.id);
   };
 
   const deleteElement = (id: string) => {
@@ -179,24 +185,35 @@ const CardDesigner: React.FC = () => {
       } else {
         newTemplate.backElements = newTemplate.backElements.filter((e) => e.id !== id);
       }
-      setSelectedElementId(null);
       return newTemplate;
     });
+    setSelectedElementId(null);
   };
 
   const duplicateElement = (el: CardElement) => {
+    if (!currentTemplate) return;
+    const newId = createId('el');
+    const newEl: CardElement = {
+      ...el,
+      id: newId,
+      style: { ...el.style },
+      qrFields: el.qrFields ? [...el.qrFields] : undefined,
+      x: el.x + 20,
+      y: el.y + 20,
+    };
     setCurrentTemplate((prev) => {
       if (!prev) return null;
-      const newEl = { ...el, id: `el_${Date.now()}`, x: el.x + 20, y: el.y + 20 };
       const newTemplate = { ...prev };
+      const existing = designerSide === 'front' ? prev.frontElements : prev.backElements;
+      const withZ = { ...newEl, zIndex: existing.length + 1 };
       if (designerSide === 'front') {
-        newTemplate.frontElements = [...newTemplate.frontElements, newEl];
+        newTemplate.frontElements = [...prev.frontElements, withZ];
       } else {
-        newTemplate.backElements = [...newTemplate.backElements, newEl];
+        newTemplate.backElements = [...prev.backElements, withZ];
       }
-      setSelectedElementId(newEl.id);
       return newTemplate;
     });
+    setSelectedElementId(newId);
   };
 
   const handleSave = () => {
@@ -206,22 +223,21 @@ const CardDesigner: React.FC = () => {
       // Save as new custom template
       const newTemplate: CardTemplate = {
         ...currentTemplate,
-        id: `custom_${Date.now()}`,
+        id: createId('custom'),
         name: `${currentTemplate.name} (Custom)`,
         isBuiltIn: false,
         category: 'custom',
         createdAt: new Date().toISOString(),
       };
       addTemplate(newTemplate);
-      useAppStore.getState().setActiveTemplate(newTemplate.id);
+      reset(newTemplate);
       showToast('Saved as new custom template!', 'success');
     } else {
       // Update existing custom template
       updateTemplate(currentTemplate.id, currentTemplate);
+      reset(currentTemplate);
       showToast('Template updated!', 'success');
     }
-    // Update local history base state
-    reset(currentTemplate);
   };
 
   const handleDownloadTemplate = (template: CardTemplate) => {
@@ -261,15 +277,16 @@ const CardDesigner: React.FC = () => {
         const newIdx = direction === 'up' ? idx + 1 : idx - 1;
         if (newIdx < 0 || newIdx >= sideElements.length) return prev;
 
-        // Swap
+        // Swap and rewrite explicit zIndex so visual stacking matches layer order
         const temp = sideElements[idx];
         sideElements[idx] = sideElements[newIdx];
         sideElements[newIdx] = temp;
+        const normalized = sideElements.map((el, i) => ({ ...el, zIndex: i + 1 }));
 
         if (designerSide === 'front') {
-          newTemplate.frontElements = sideElements;
+          newTemplate.frontElements = normalized;
         } else {
-          newTemplate.backElements = sideElements;
+          newTemplate.backElements = normalized;
         }
         return newTemplate;
       });
@@ -282,10 +299,11 @@ const CardDesigner: React.FC = () => {
       setCurrentTemplate((prev) => {
         if (!prev) return null;
         const newTemplate = { ...prev };
+        const normalized = newElements.map((el, i) => ({ ...el, zIndex: i + 1 }));
         if (designerSide === 'front') {
-          newTemplate.frontElements = newElements;
+          newTemplate.frontElements = normalized;
         } else {
-          newTemplate.backElements = newElements;
+          newTemplate.backElements = normalized;
         }
         return newTemplate;
       });
@@ -302,6 +320,7 @@ const CardDesigner: React.FC = () => {
         activeEl &&
         (activeEl.tagName === 'INPUT' ||
           activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'SELECT' ||
           (activeEl as HTMLElement).contentEditable === 'true')
       ) {
         return;
@@ -484,32 +503,14 @@ const CardDesigner: React.FC = () => {
                   if (currentTemplate.cardWidth > currentTemplate.cardHeight) {
                     setCurrentTemplate((prev) => {
                       if (!prev) return null;
-                      const oldW = prev.cardWidth;
-                      const oldH = prev.cardHeight;
                       const newW = 638;
                       const newH = 1010;
-                      const scaleX = newW / oldW;
-                      const scaleY = newH / oldH;
-                      const rescale = (els: typeof prev.frontElements) =>
-                        els.map((el) => ({
-                          ...el,
-                          x: Math.round(el.x * scaleX),
-                          y: Math.round(el.y * scaleY),
-                          width: Math.round(el.width * scaleX),
-                          height: Math.round(el.height * scaleY),
-                          style: {
-                            ...el.style,
-                            fontSize: el.style.fontSize
-                              ? Math.round(el.style.fontSize * Math.min(scaleX, scaleY))
-                              : el.style.fontSize,
-                          },
-                        }));
                       return {
                         ...prev,
                         cardWidth: newW,
                         cardHeight: newH,
-                        frontElements: rescale(prev.frontElements),
-                        backElements: rescale(prev.backElements),
+                        frontElements: rescaleElements(prev.frontElements, prev.cardWidth, prev.cardHeight, newW, newH),
+                        backElements: rescaleElements(prev.backElements, prev.cardWidth, prev.cardHeight, newW, newH),
                       };
                     });
                   }
@@ -525,32 +526,14 @@ const CardDesigner: React.FC = () => {
                   if (currentTemplate.cardWidth <= currentTemplate.cardHeight) {
                     setCurrentTemplate((prev) => {
                       if (!prev) return null;
-                      const oldW = prev.cardWidth;
-                      const oldH = prev.cardHeight;
                       const newW = 1010;
                       const newH = 638;
-                      const scaleX = newW / oldW;
-                      const scaleY = newH / oldH;
-                      const rescale = (els: typeof prev.frontElements) =>
-                        els.map((el) => ({
-                          ...el,
-                          x: Math.round(el.x * scaleX),
-                          y: Math.round(el.y * scaleY),
-                          width: Math.round(el.width * scaleX),
-                          height: Math.round(el.height * scaleY),
-                          style: {
-                            ...el.style,
-                            fontSize: el.style.fontSize
-                              ? Math.round(el.style.fontSize * Math.min(scaleX, scaleY))
-                              : el.style.fontSize,
-                          },
-                        }));
                       return {
                         ...prev,
                         cardWidth: newW,
                         cardHeight: newH,
-                        frontElements: rescale(prev.frontElements),
-                        backElements: rescale(prev.backElements),
+                        frontElements: rescaleElements(prev.frontElements, prev.cardWidth, prev.cardHeight, newW, newH),
+                        backElements: rescaleElements(prev.backElements, prev.cardWidth, prev.cardHeight, newW, newH),
                       };
                     });
                   }
@@ -608,6 +591,7 @@ const CardDesigner: React.FC = () => {
           onResizeStart={handleResizeStart}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
+          onDeselect={() => setSelectedElementId(null)}
         />
       </div>
 
