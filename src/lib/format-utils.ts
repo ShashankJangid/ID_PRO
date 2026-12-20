@@ -139,3 +139,48 @@ export function parseSpreadsheetDate(rawVal: string | number | undefined | null)
 
   return val;
 }
+
+/**
+ * Clamp a card width/height value to a safe finite integer pixel range before
+ * interpolating into HTML/CSS strings or storing imported templates.
+ */
+export function clampCardDimension(value: unknown, fallback = 638, min = 100, max = 4000): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+/**
+ * Validate that a Canva embed URL uses HTTPS and points strictly to canva.com or a subdomain.
+ */
+export function isSafeCanvaEmbedUrl(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'canva.com' || host.endsWith('.canva.com');
+  } catch {
+    return false;
+  }
+}
+
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Recursively clone plain objects/arrays while stripping prototype-pollution keys.
+ */
+export function sanitizeJsonObject<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeJsonObject(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      if (DANGEROUS_KEYS.has(key)) continue;
+      out[key] = sanitizeJsonObject((value as Record<string, unknown>)[key]);
+    }
+    return out as T;
+  }
+  return value;
+}

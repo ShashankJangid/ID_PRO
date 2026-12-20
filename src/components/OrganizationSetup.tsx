@@ -454,6 +454,11 @@ const OrganizationSetup: React.FC = () => {
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
+                  if (file.size > 10 * 1024 * 1024) {
+                    showToast('Backup file must be under 10MB.', 'error');
+                    e.target.value = '';
+                    return;
+                  }
                   const reader = new FileReader();
                   reader.onload = (event) => {
                     const text = event.target?.result as string;

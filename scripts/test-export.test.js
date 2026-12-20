@@ -8,6 +8,9 @@ import {
   parseLineHeightMultiplier,
   parseSpreadsheetDate,
   createId,
+  clampCardDimension,
+  isSafeCanvaEmbedUrl,
+  sanitizeJsonObject,
 } from '../src/lib/format-utils.ts';
 import {
   isLocalOrPrivateHost,
@@ -180,4 +183,74 @@ test('export-utils: extractTemplateFonts deduplicates specs and all designer fon
     assert.ok(EXPORT_GOOGLE_FONTS_HREF.includes(fontName), `Missing ${fontName} in EXPORT_GOOGLE_FONTS_HREF`);
     assert.ok(indexHtml.includes(fontName), `Missing ${fontName} in index.html`);
   }
+});
+
+test('security: validateTargetUrl blocks subdomain spoofing, credentials, javascript/data URLs, and IPv6 ULA/link-local', () => {
+  resetDomainDecisions();
+  assert.throws(() => validateTargetUrl('javascript:alert(1)', { allowPrompt: false }));
+  assert.throws(() => validateTargetUrl('data:text/html,<script>alert(1)</script>', { allowPrompt: false }));
+  assert.throws(() => validateTargetUrl('https://evil-googleapis.com/img.png', { allowPrompt: false }));
+  assert.throws(() => validateTargetUrl('https://127.0.0.1.nip.io/img.png', { allowPrompt: false }));
+  assert.strictEqual(isLocalOrPrivateHost('fe80::1'), true);
+  assert.strictEqual(isLocalOrPrivateHost('fd12:3456:789a::1'), true);
+  assert.strictEqual(isLocalOrPrivateHost('100.64.0.1'), true);
+  assert.strictEqual(isLocalOrPrivateHost('192.168.1.1.'), true);
+  assert.strictEqual(isLocalOrPrivateHost(''), true);
+});
+
+test('format-utils: sanitizeFilename strips path traversal and control characters', () => {
+  assert.strictEqual(sanitizeFilename('../../etc/passwd'), 'etc_passwd');
+  assert.strictEqual(sanitizeFilename('card\x00name\nline'), 'card_name_line');
+  assert.strictEqual(sanitizeFilename('a'.repeat(120)).length, 80);
+  assert.strictEqual(sanitizeFilename('...', 'safe'), 'safe');
+});
+
+test('barcode: encodeCode128B strips non-ASCII safely and keeps deterministic checksum widths', () => {
+  const nonAscii = encodeCode128B('AB\u200B\u0905CD');
+  assert.strictEqual(nonAscii.text, 'ABCD');
+  const onlyBad = encodeCode128B('\u0905\u0906');
+  assert.strictEqual(onlyBad.text, '000000');
+  // Every bar must have positive width and remain strictly inside quiet zones
+  for (const bar of nonAscii.bars) {
+    assert.ok(bar.width >= 1 && bar.width <= 4);
+    assert.ok(bar.x >= 10 && bar.x + bar.width <= nonAscii.totalModules - 10);
+  }
+});
+
+test('network-utils: runWithConcurrency preserves order and enforces concurrency cap', async () => {
+  const { runWithConcurrency } = await import('../src/lib/network-utils.ts');
+  let active = 0;
+  let maxActive = 0;
+  const delays = [40, 10, 30, 5, 20];
+  const results = await runWithConcurrency(delays, 2, async (ms, idx) => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((r) => setTimeout(r, ms));
+    active--;
+    return `item-${idx}`;
+  });
+  assert.deepStrictEqual(results, ['item-0', 'item-1', 'item-2', 'item-3', 'item-4']);
+  assert.ok(maxActive <= 2, `Expected max concurrency <= 2, got ${maxActive}`);
+});
+
+test('security helpers: clampCardDimension, isSafeCanvaEmbedUrl, sanitizeJsonObject', () => {
+  assert.strictEqual(clampCardDimension('638'), 638);
+  assert.strictEqual(clampCardDimension('638px;background:url(evil)'), 638);
+  assert.strictEqual(clampCardDimension(-50, 638), 638);
+  assert.strictEqual(clampCardDimension(999999, 638), 4000);
+  assert.strictEqual(clampCardDimension(10, 638), 100);
+
+  assert.strictEqual(isSafeCanvaEmbedUrl('https://www.canva.com/design/abc/view?embed'), true);
+  assert.strictEqual(isSafeCanvaEmbedUrl('https://canva.com/design/abc/view'), true);
+  assert.strictEqual(isSafeCanvaEmbedUrl('http://www.canva.com/design/abc/view'), false);
+  assert.strictEqual(isSafeCanvaEmbedUrl('https://evil-canva.com/phish'), false);
+  assert.strictEqual(isSafeCanvaEmbedUrl('javascript:alert(1)'), false);
+
+  const raw = JSON.parse('{"safe":1,"__proto__":{"polluted":true},"nested":{"constructor":{"x":1},"ok":"yes"}}');
+  const cleaned = sanitizeJsonObject(raw);
+  assert.strictEqual(cleaned.safe, 1);
+  assert.strictEqual(cleaned.nested.ok, 'yes');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(cleaned, '__proto__'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(cleaned.nested, 'constructor'), false);
+  assert.strictEqual(({}).polluted, undefined);
 });

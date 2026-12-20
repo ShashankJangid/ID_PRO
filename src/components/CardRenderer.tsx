@@ -3,7 +3,7 @@ import { QRCodeCanvas } from 'qrcode.react';
 import type { CardTemplate, CardData, CardElement, Organization, QRFieldKey } from '@/types';
 import { getFieldValue } from '@/store';
 import { encodeCode128B } from '@/lib/barcode';
-import { parseLineHeightMultiplier } from '@/lib/format-utils';
+import { parseLineHeightMultiplier, isSafeCanvaEmbedUrl } from '@/lib/format-utils';
 
 /** Helper to measure text width using a HTML5 canvas */
 function measureTextWidth(text: string, font: string): number {
@@ -389,11 +389,13 @@ const CardRenderer: React.FC<CardRendererProps> = ({
   );
 
   const renderBackground = () => {
-    if (canvaEmbedUrl && !isExport) {
+    const safeCanvaUrl = canvaEmbedUrl && isSafeCanvaEmbedUrl(canvaEmbedUrl) ? canvaEmbedUrl : null;
+    if (safeCanvaUrl && !isExport) {
       return (
         <iframe
-          src={canvaEmbedUrl}
-          sandbox="allow-scripts allow-same-origin"
+          src={safeCanvaUrl}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
           style={{
             position: 'absolute',
             top: 0,

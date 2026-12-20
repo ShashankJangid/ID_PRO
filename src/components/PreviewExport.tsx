@@ -19,7 +19,7 @@ import { useAppStore } from '@/store';
 import CardRenderer, { getImageUrl } from './CardRenderer';
 import type { CardData, ExportFormat } from '@/types';
 import { imageUrlToBase64, runWithConcurrency, compressImageDataUrl } from '@/lib/network-utils';
-import { sanitizeFilename } from '@/lib/format-utils';
+import { sanitizeFilename, clampCardDimension } from '@/lib/format-utils';
 import { readFileAsBase64 } from '@/lib/file-utils';
 import {
   EXPORT_GOOGLE_FONTS_HREF,
@@ -293,6 +293,8 @@ const PreviewExport: React.FC = () => {
       cardSide: 'front' | 'back'
     ): Promise<HTMLCanvasElement> => {
       if (!template) throw new Error('No template');
+      const safeCardW = clampCardDimension(template.cardWidth, 638);
+      const safeCardH = clampCardDimension(template.cardHeight, 1010);
 
       // Create an off-screen iframe to completely isolate the rendering context.
       // This guarantees html2canvas does not see any host document styles (like Tailwind, Vite CSS),
@@ -302,8 +304,8 @@ const PreviewExport: React.FC = () => {
         'position:fixed',
         'left:0',
         'top:0',
-        `width:${template.cardWidth}px`,
-        `height:${template.cardHeight}px`,
+        `width:${safeCardW}px`,
+        `height:${safeCardH}px`,
         'margin:0',
         'padding:0',
         'border:none',
@@ -336,8 +338,8 @@ const PreviewExport: React.FC = () => {
               padding: 0 !important;
               overflow: hidden !important;
               background: #ffffff !important;
-              width: ${template.cardWidth}px !important;
-              height: ${template.cardHeight}px !important;
+              width: ${safeCardW}px !important;
+              height: ${safeCardH}px !important;
             }
             #export-capture-container {
               margin: 0 !important;
@@ -346,8 +348,8 @@ const PreviewExport: React.FC = () => {
               position: absolute !important;
               top: 0 !important;
               left: 0 !important;
-              width: ${template.cardWidth}px !important;
-              height: ${template.cardHeight}px !important;
+              width: ${safeCardW}px !important;
+              height: ${safeCardH}px !important;
               overflow: hidden !important;
               background: #ffffff !important;
             }
@@ -528,26 +530,26 @@ const PreviewExport: React.FC = () => {
           useCORS: true,
           allowTaint: false,
           backgroundColor: '#ffffff',
-          width: template.cardWidth,
-          height: template.cardHeight,
+          width: safeCardW,
+          height: safeCardH,
           logging: false,
           imageTimeout: 15000,
           onclone: (clonedDoc) => {
             if (clonedDoc.body) {
-              clonedDoc.body.style.cssText = `margin:0;padding:0;overflow:hidden;background:#ffffff;width:${template.cardWidth}px;height:${template.cardHeight}px;`;
+              clonedDoc.body.style.cssText = `margin:0;padding:0;overflow:hidden;background:#ffffff;width:${safeCardW}px;height:${safeCardH}px;`;
             }
             if (clonedDoc.documentElement) {
-              clonedDoc.documentElement.style.cssText = `margin:0;padding:0;overflow:hidden;background:#ffffff;width:${template.cardWidth}px;height:${template.cardHeight}px;`;
+              clonedDoc.documentElement.style.cssText = `margin:0;padding:0;overflow:hidden;background:#ffffff;width:${safeCardW}px;height:${safeCardH}px;`;
             }
 
             const containerEl = clonedDoc.getElementById('export-capture-container');
             if (containerEl) {
-              containerEl.style.cssText = `width:${template.cardWidth}px;height:${template.cardHeight}px;position:absolute;top:0;left:0;margin:0;padding:0;border:none;overflow:hidden;background:#ffffff;`;
+              containerEl.style.cssText = `width:${safeCardW}px;height:${safeCardH}px;position:absolute;top:0;left:0;margin:0;padding:0;border:none;overflow:hidden;background:#ffffff;`;
             }
 
             const cardWrapper = clonedDoc.querySelector('.id-card-render') as HTMLElement | null;
             if (cardWrapper) {
-              cardWrapper.style.cssText = `width:${template.cardWidth}px;height:${template.cardHeight}px;position:absolute;top:0;left:0;margin:0;padding:0;border:none;transform:none;transform-origin:top left;overflow:hidden;background:#ffffff;line-height:normal;font-size:initial;`;
+              cardWrapper.style.cssText = `width:${safeCardW}px;height:${safeCardH}px;position:absolute;top:0;left:0;margin:0;padding:0;border:none;transform:none;transform-origin:top left;overflow:hidden;background:#ffffff;line-height:normal;font-size:initial;`;
               applyLetterSpacingWorkaround(cardWrapper, clonedDoc);
             }
           },

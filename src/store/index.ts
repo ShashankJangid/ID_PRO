@@ -7,6 +7,7 @@ import type {
 import { doc, setDoc, deleteDoc, getDoc, getDocs, collection } from 'firebase/firestore';
 import { db, auth } from '@/lib/firebase';
 import { autoFitTemplate } from '@/lib/templateAutoFit';
+import { clampCardDimension, isSafeCanvaEmbedUrl, sanitizeJsonObject } from '@/lib/format-utils';
 
 interface AppState {
   activeTab: AppTab;
@@ -509,11 +510,33 @@ export const useAppStore = create<AppState>()(
       },
       importFullProjectBackup: (jsonData: string) => {
         try {
-          const data = JSON.parse(jsonData);
-          if (!data || typeof data !== 'object') {
+          if (typeof jsonData !== 'string' || jsonData.length > 10 * 1024 * 1024) {
+            get().showToast('Backup file is invalid or exceeds 10MB limit.', 'error');
+            return false;
+          }
+          const parsed = JSON.parse(jsonData);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             get().showToast('Invalid backup file.', 'error');
             return false;
           }
+          const data = sanitizeJsonObject(parsed);
+
+          const sanitizeImportedTemplate = (t: any): CardTemplate => {
+            const safeCanva = isSafeCanvaEmbedUrl(t.canvaEmbedUrl) ? t.canvaEmbedUrl : undefined;
+            const safeCanvaBack = isSafeCanvaEmbedUrl(t.canvaEmbedUrlBack) ? t.canvaEmbedUrlBack : undefined;
+            return autoFitTemplate({
+              ...t,
+              cardWidth: clampCardDimension(t.cardWidth, 638),
+              cardHeight: clampCardDimension(t.cardHeight, 1010),
+              canvaEmbedUrl: safeCanva,
+              canvaEmbedUrlBack: safeCanvaBack,
+              name: typeof t.name === 'string' && t.name.trim() ? t.name : 'Imported Template',
+              description: typeof t.description === 'string' ? t.description : 'Imported custom template',
+              category: t.category || 'custom',
+              frontElements: Array.isArray(t.frontElements) ? t.frontElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
+              backElements: Array.isArray(t.backElements) ? t.backElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
+            } as CardTemplate);
+          };
 
           // Single Template import fallback
           if (
@@ -521,14 +544,7 @@ export const useAppStore = create<AppState>()(
             typeof data.cardHeight === 'number' && data.cardHeight > 0 &&
             (Array.isArray(data.frontElements) || Array.isArray(data.backElements))
           ) {
-            const template = autoFitTemplate({
-              ...data,
-              name: typeof data.name === 'string' && data.name.trim() ? data.name : 'Imported Template',
-              description: typeof data.description === 'string' ? data.description : 'Imported custom template',
-              category: data.category || 'custom',
-              frontElements: Array.isArray(data.frontElements) ? data.frontElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
-              backElements: Array.isArray(data.backElements) ? data.backElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
-            } as CardTemplate);
+            const template = sanitizeImportedTemplate(data);
             const exists = get().templates.some((t) => t.id === template.id);
             if (exists) {
               get().updateTemplate(template.id, template);
@@ -546,14 +562,7 @@ export const useAppStore = create<AppState>()(
           const newTemplates: CardTemplate[] = Array.isArray(data.templates)
             ? data.templates
                 .filter((t: any) => t && typeof t === 'object' && Number(t.cardWidth) > 0 && Number(t.cardHeight) > 0)
-                .map((t: any) =>
-                  autoFitTemplate({
-                    ...t,
-                    description: typeof t.description === 'string' ? t.description : '',
-                    frontElements: Array.isArray(t.frontElements) ? t.frontElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
-                    backElements: Array.isArray(t.backElements) ? t.backElements.map((el: any) => ({ ...el, style: el?.style || {} })) : [],
-                  })
-                )
+                .map((t: any) => sanitizeImportedTemplate(t))
             : [];
           const newCards = Array.isArray(data.cardDataList)
             ? data.cardDataList.filter((c: any) => c && typeof c === 'object')
