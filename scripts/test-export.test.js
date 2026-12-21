@@ -37,9 +37,12 @@ import {
   suggestMappingsWithMeta,
 } from '../src/lib/column-mapping.ts';
 
-test('All built-in templates specify dpi: 300 so PDF exports match CR80 card size', () => {
-  assert.ok(builtInTemplates.length >= 13, 'expected at least 13 built-in templates');
+test('All built-in templates (50+) specify dpi: 300, unique IDs, loaded fonts, valid local assets, and CR80 size', () => {
+  assert.ok(builtInTemplates.length >= 50, `expected 50+ built-in templates, got ${builtInTemplates.length}`);
+  const seenIds = new Set();
   for (const t of builtInTemplates) {
+    assert.ok(!seenIds.has(t.id), `Duplicate template id: ${t.id}`);
+    seenIds.add(t.id);
     assert.strictEqual(t.dpi, 300, `Template "${t.id}" must specify dpi: 300`);
     const cardWMm = (t.cardWidth * 25.4) / t.dpi;
     const cardHMm = (t.cardHeight * 25.4) / t.dpi;
@@ -47,6 +50,29 @@ test('All built-in templates specify dpi: 300 so PDF exports match CR80 card siz
     const longMm = Math.max(cardWMm, cardHMm);
     assert.ok(shortMm > 53 && shortMm < 55, `CR80 short side out of range for ${t.id}: ${shortMm}`);
     assert.ok(longMm > 84 && longMm < 87, `CR80 long side out of range for ${t.id}: ${longMm}`);
+
+    // Verify any local /templates/*.png background exists in public/
+    for (const bg of [t.backgroundImage, t.backgroundImageBack]) {
+      if (bg && bg.startsWith('/templates/')) {
+        const diskPath = new URL(`../public${bg}`, import.meta.url);
+        assert.ok(fs.existsSync(diskPath), `Missing background asset ${diskPath} for ${t.id}`);
+      }
+    }
+
+    // Verify unique element IDs within each template and loaded Google Fonts
+    const elIds = new Set();
+    const allEls = [...t.frontElements, ...t.backElements];
+    for (const el of allEls) {
+      assert.ok(!elIds.has(el.id), `Duplicate element id "${el.id}" in template "${t.id}"`);
+      elIds.add(el.id);
+      if (el.type === 'text' && el.style?.fontFamily) {
+        const primary = normalizePrimaryFontFamily(el.style.fontFamily).replace(/\s+/g, '+');
+        assert.ok(
+          EXPORT_GOOGLE_FONTS_HREF.includes(primary),
+          `Template "${t.id}" element "${el.label}" uses unloaded font "${primary}"`
+        );
+      }
+    }
   }
 });
 

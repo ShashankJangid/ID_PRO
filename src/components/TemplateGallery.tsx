@@ -192,6 +192,14 @@ const TemplateGallery: React.FC = () => {
     });
   }, [allTemplates, search, categoryFilter]);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: allTemplates.length };
+    for (const t of allTemplates) {
+      counts[t.category] = (counts[t.category] || 0) + 1;
+    }
+    return counts;
+  }, [allTemplates]);
+
   const categories = useMemo(() => {
     const cats = new Set(allTemplates.map((t) => t.category));
     return ['all', ...Array.from(cats)];
@@ -621,7 +629,7 @@ const TemplateGallery: React.FC = () => {
         </div>
       </div>
       <p className="text-gray-500 dark:text-gray-400 text-sm mb-6">
-        Choose from pre-built templates, fetch design assets from Canva/web, or upload your own template.
+        Choose from {allTemplates.length} print-ready CR80 templates, fetch design assets from Canva/web, or upload your own template.
       </p>
 
       {/* Search & Filters */}
@@ -649,7 +657,7 @@ const TemplateGallery: React.FC = () => {
                     : 'glass-btn text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
                 }`}
               >
-                {cat}
+                {cat} <span className={`ml-1 ${isActive ? 'text-emerald-100' : 'text-gray-400'}`}>({categoryCounts[cat] || 0})</span>
               </button>
             );
           })}
