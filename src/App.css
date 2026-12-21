@@ -5,8 +5,8 @@
 
 /* ── Refined Scrollbars ── */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -14,12 +14,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d1fae5;
-  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #6ee7b7;
+  background: rgba(100, 116, 139, 0.7);
 }
 
 /* ── Keyframe Animations ── */

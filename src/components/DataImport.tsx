@@ -2088,22 +2088,22 @@ const DataImport: React.FC = () => {
           onClick={() => setEditingIndex(null)}
         >
           <div
-            className="bg-white rounded-xl p-6 max-w-lg w-full shadow-xl"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-hidden flex flex-col shadow-2xl"
             role="dialog"
             aria-modal="true"
             aria-labelledby="edit-record-title"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between mb-4">
-              <h3 id="edit-record-title" className="text-base font-bold text-gray-900">Edit Record</h3>
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex-shrink-0">
+              <h3 id="edit-record-title" className="text-base font-bold text-gray-900 dark:text-white">Edit Record</h3>
               <button
                 onClick={() => setEditingIndex(null)}
-                className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors"
+                className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
               >
-                <X className="w-4 h-4 text-gray-500" />
+                <X className="w-4 h-4 text-gray-500 dark:text-gray-400" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-3 max-h-96 overflow-y-auto">
+            <div className="grid grid-cols-2 gap-3 px-6 py-4 flex-1 min-h-0 overflow-y-auto">
               {/* Photo upload in modal */}
               <div className="col-span-2 flex items-center gap-4 pb-3 border-b border-gray-100">
                 <div
@@ -2166,7 +2166,7 @@ const DataImport: React.FC = () => {
                 .filter(([key]) => key !== 'id' && key !== 'photo')
                 .map(([key, value]) => (
                   <div key={key} className={key === 'address' ? 'col-span-2' : ''}>
-                    <label className="block text-[10px] font-semibold text-gray-500 uppercase mb-1">
+                    <label className="block text-[10px] font-semibold text-gray-500 dark:text-gray-400 uppercase mb-1">
                       {key}
                     </label>
                     <input
@@ -2175,15 +2175,15 @@ const DataImport: React.FC = () => {
                       onChange={(e) =>
                         setEditForm((prev) => ({ ...prev, [key]: e.target.value }))
                       }
-                      className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+                      className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
                     />
                   </div>
                 ))}
             </div>
-            <div className="flex justify-end gap-2 mt-4">
+            <div className="flex justify-end gap-2 px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex-shrink-0">
               <button
                 onClick={() => setEditingIndex(null)}
-                className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-medium text-gray-600 hover:bg-gray-50"
+                className="px-4 py-2 border border-gray-300 dark:border-slate-700 rounded-lg text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800"
               >
                 Cancel
               </button>
@@ -2200,8 +2200,8 @@ const DataImport: React.FC = () => {
       {/* ── ERP PHOTO FETCH MODAL ── */}
       {showErpPhotoModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[hsl(222,47%,11%)] rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-gray-200 dark:border-gray-800 space-y-5 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
+          <div className="bg-white dark:bg-[hsl(222,47%,11%)] rounded-2xl max-w-lg w-full max-h-[90vh] overflow-hidden flex flex-col shadow-2xl border border-gray-200 dark:border-gray-800 animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 px-6 py-4 flex-shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-cyan-500/10 dark:bg-cyan-500/20 flex items-center justify-center">
                   <Globe className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
@@ -2219,7 +2219,7 @@ const DataImport: React.FC = () => {
               </button>
             </div>
 
-            <div className="space-y-4">
+            <div className="px-6 py-5 space-y-4 flex-1 min-h-0 overflow-y-auto">
               <div className="space-y-2">
                 <label className="text-xs font-bold text-gray-700 dark:text-gray-300 block">Select Fetch Source Mode:</label>
 
@@ -2294,7 +2294,7 @@ const DataImport: React.FC = () => {
               )}
             </div>
 
-            <div className="flex justify-end gap-3 pt-3 border-t border-gray-100 dark:border-gray-800">
+            <div className="flex justify-end gap-3 px-6 py-4 border-t border-gray-100 dark:border-gray-800 flex-shrink-0">
               <button
                 type="button"
                 onClick={() => setShowErpPhotoModal(false)}

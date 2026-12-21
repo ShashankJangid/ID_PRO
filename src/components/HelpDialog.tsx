@@ -44,14 +44,14 @@ const HelpDialog: React.FC = () => {
       onClick={() => setShowHelp(false)}
     >
       <div
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)]"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-hidden flex flex-col shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)]"
         role="dialog"
         aria-modal="true"
         aria-labelledby="help-guide-title"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="sticky top-0 bg-white/40 dark:bg-slate-900/40 backdrop-blur-md border-b border-slate-200/50 dark:border-white/5 px-6 py-4 flex items-center justify-between rounded-t-2xl z-10">
+        <div className="flex-shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-white/10 px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/20 rounded-xl flex items-center justify-center">
               <Lightbulb className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
@@ -67,7 +67,7 @@ const HelpDialog: React.FC = () => {
           </button>
         </div>
 
-        <div className="p-6 space-y-6">
+        <div className="p-6 space-y-6 flex-1 min-h-0 overflow-y-auto">
           {/* Overview */}
           <section>
             <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-2">Getting Started</h3>

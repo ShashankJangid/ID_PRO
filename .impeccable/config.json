@@ -8,7 +8,8 @@
         "value": "inter",
         "files": [
           "src/components/PreviewExport.tsx",
-          "src/card_export_fix.css"
+          "src/card_export_fix.css",
+          "src/App.css"
         ],
         "createdAt": "2026-12-19T17:30:58.156Z",
         "reason": "User explicitly standardized the app typography to Inter and Plus Jakarta Sans; export iframe and .card-export-root reset must load Inter to match preview metrics."

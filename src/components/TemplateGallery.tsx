@@ -761,8 +761,8 @@ const TemplateGallery: React.FC = () => {
       {/* ─── Preview Modal ─────────────────────────────────────── */}
       {previewTemplate && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xl flex items-center justify-center z-50 p-4 md:p-8 animate-in fade-in duration-200" onClick={() => setPreviewTemplate(null)}>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)]" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-200 dark:border-slate-800">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-4xl w-full max-h-[90vh] overflow-hidden flex flex-col shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex-shrink-0">
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white">{previewTemplate.name}</h3>
@@ -776,17 +776,19 @@ const TemplateGallery: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex gap-8 justify-center items-start py-4 flex-wrap">
-              {(['front', 'back'] as const).map((s) => (
-                <div key={s} className="flex flex-col items-center gap-2">
-                  <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">{s}</p>
-                  <div className="p-4 bg-slate-900 dark:bg-slate-950 rounded-2xl border border-slate-700/60 dark:border-slate-800 shadow-2xl flex items-center justify-center">
-                    <ScaledPreview template={previewTemplate} demoCard={demoCard} organization={organization} side={s} scale={0.5} />
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 py-6">
+              <div className="flex gap-8 justify-center items-start flex-wrap">
+                {(['front', 'back'] as const).map((s) => (
+                  <div key={s} className="flex flex-col items-center gap-2">
+                    <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">{s}</p>
+                    <div className="p-4 bg-slate-900 dark:bg-slate-950 rounded-2xl border border-slate-700/60 dark:border-slate-800 shadow-2xl flex items-center justify-center">
+                      <ScaledPreview template={previewTemplate} demoCard={demoCard} organization={organization} side={s} scale={0.5} />
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-            <div className="flex justify-center mt-6 pt-4 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex justify-center px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex-shrink-0">
               <button
                 onClick={() => { handleSelect(previewTemplate); setPreviewTemplate(null); }}
                 className="px-6 py-2.5 bg-emerald-600 text-white rounded-xl text-sm font-semibold hover:bg-emerald-700 shadow-lg shadow-emerald-500/20 active:scale-[0.98] transition-all"
@@ -801,9 +803,9 @@ const TemplateGallery: React.FC = () => {
       {/* ─── Import / Fetch Custom Template Modal ───────────────────────── */}
       {showUpload && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xl flex items-center justify-center z-50 p-4 md:p-6 animate-in fade-in duration-200" onClick={() => setShowUpload(false)}>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] w-full max-w-2xl max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] w-full max-w-2xl max-h-[92vh] overflow-hidden flex flex-col" onClick={(e) => e.stopPropagation()}>
             {/* Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200/10">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200/10 flex-shrink-0">
               <div>
                 <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-purple-500" />
@@ -817,7 +819,7 @@ const TemplateGallery: React.FC = () => {
             </div>
 
             {/* Modal Tabs */}
-            <div className="flex border-b border-gray-200/10 px-6 pt-3 gap-2 bg-gray-500/5">
+            <div className="flex border-b border-gray-200/10 px-6 pt-3 gap-2 bg-gray-500/5 flex-shrink-0">
               <button
                 onClick={() => setUploadTab('canva')}
                 className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-xl border-b-2 transition-all ${
@@ -853,7 +855,7 @@ const TemplateGallery: React.FC = () => {
               </button>
             </div>
 
-            <div className="px-6 py-5 space-y-5">
+            <div className="px-6 py-5 space-y-5 flex-1 min-h-0 overflow-y-auto">
               {/* Template Name */}
               <div>
                 <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1.5">Template Name</label>
@@ -1032,7 +1034,7 @@ const TemplateGallery: React.FC = () => {
             </div>
 
             {/* Footer */}
-            <div className="px-6 py-4 border-t border-gray-200/10 flex gap-3 justify-end items-center bg-gray-500/5">
+            <div className="px-6 py-4 border-t border-gray-200/10 flex gap-3 justify-end items-center bg-gray-500/5 flex-shrink-0">
               <button onClick={() => setShowUpload(false)} className="px-4 py-2 glass-btn rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-300">
                 Cancel
               </button>
