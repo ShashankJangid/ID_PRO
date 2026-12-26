@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronUp,
   LogOut,
+  Loader2,
   Sun,
   Moon,
 } from 'lucide-react';
@@ -34,9 +35,10 @@ interface LayoutProps {
   children: React.ReactNode;
   user: User;
   onSignOut: () => void;
+  isSigningOut?: boolean;
 }
 
-const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
+const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut, isSigningOut = false }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [showColorPicker, setShowColorPicker] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -484,12 +486,14 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut }) => {
                 </div>
               )}
               <button
+                type="button"
                 onClick={onSignOut}
-                title="Sign out"
+                disabled={isSigningOut}
+                title={isSigningOut ? 'Signing out...' : 'Sign out'}
                 aria-label="Sign out"
-                className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-400 dark:text-[hsl(215,16%,45%)] hover:text-red-500 transition-colors"
+                className="p-1.5 rounded flex-shrink-0 cursor-pointer hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-400 dark:text-[hsl(215,16%,45%)] hover:text-red-500 disabled:opacity-50 disabled:cursor-wait transition-colors"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                {isSigningOut ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>

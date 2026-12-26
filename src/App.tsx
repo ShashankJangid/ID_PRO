@@ -164,6 +164,7 @@ function App() {
   // ─── Auth State ───
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const signingOutRef = useRef(false);
 
   useEffect(() => {
@@ -261,21 +262,31 @@ function App() {
   };
 
   const handleSignOut = async () => {
+    if (signingOutRef.current) return;
     signingOutRef.current = true;
+    setIsSigningOut(true);
     try {
       if (user) {
-        await switchStoreUser(null);
+        await Promise.race([
+          switchStoreUser(null),
+          new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+        ]);
       }
+      await signOutUser();
+      sessionStorage.removeItem('logging_in');
+      setUser(null);
     } catch (e) {
       console.error('Signout error:', e);
+      showToast('Failed to sign out. Please try again.', 'error');
     } finally {
-      await signOutUser();
+      signingOutRef.current = false;
+      setIsSigningOut(false);
     }
   };
 
   return (
     <>
-      <Layout user={user} onSignOut={handleSignOut}>
+      <Layout user={user} onSignOut={handleSignOut} isSigningOut={isSigningOut}>
         <ErrorBoundary>
           <Suspense fallback={<LoadingFallback />}>
             <div key={activeTab} className="w-full h-full tab-content-enter">

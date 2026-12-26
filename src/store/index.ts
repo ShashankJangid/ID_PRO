@@ -835,16 +835,49 @@ export async function exportAutoProjectBackup(userId: string, email?: string) {
   }
 }
 
+const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T | undefined> =>
+  new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        console.warn(`${label} timed out after ${ms}ms; continuing.`);
+        resolve(undefined);
+      }
+    }, ms);
+    promise
+      .then((val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      })
+      .catch((err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          console.warn(`${label} failed:`, err);
+          resolve(undefined);
+        }
+      });
+  });
+
 export async function switchStoreUser(userId: string | null) {
   // Always cancel any pending debounced write before resetting or switching users
   debouncedSaveFullStateToFirestore.cancel();
 
-  // If signing out from a previous user, save state and export automatic JSON backup ONLY IF data changed
+  // If signing out from a previous user, attempt a brief best-effort cloud save
+  // without ever allowing offline/slow Firestore to block sign-out.
   const currentUserId = auth.currentUser?.uid;
   const currentEmail = auth.currentUser?.email || undefined;
 
   if (currentUserId && !userId) {
-    await saveFullStateToFirestore(currentUserId).catch(() => {});
+    await withTimeout(
+      saveFullStateToFirestore(currentUserId),
+      1500,
+      'Logout cloud sync'
+    );
     if (sessionIsDirty) {
       exportAutoProjectBackup(currentUserId, currentEmail).catch(() => {});
       sessionIsDirty = false;
@@ -858,7 +891,11 @@ export async function switchStoreUser(userId: string | null) {
     // Switch to isolated user storage key in IndexedDB
     const name = `idcard-studio-storage-${userId}`;
     useAppStore.persist.setOptions({ name });
-    await useAppStore.persist.rehydrate();
+    await withTimeout(
+      Promise.resolve(useAppStore.persist.rehydrate()),
+      2500,
+      'Store rehydrate'
+    );
 
     // Sync with Firestore cloud storage in the background so the UI renders immediately
     // from local IndexedDB instead of blocking on a blank screen when network/Firestore is slow.
@@ -866,10 +903,14 @@ export async function switchStoreUser(userId: string | null) {
       .catch((err) => console.warn('Background Firestore sync failed:', err));
     sessionIsDirty = false;
   } else {
-    // Switch to guest storage key
+    // Switch to guest storage key (never block sign-out on stalled IndexedDB locks)
     const name = 'idcard-studio-storage-guest';
     useAppStore.persist.setOptions({ name });
-    await useAppStore.persist.rehydrate();
+    await withTimeout(
+      Promise.resolve(useAppStore.persist.rehydrate()),
+      2000,
+      'Guest store rehydrate'
+    );
     sessionIsDirty = false;
   }
 }
