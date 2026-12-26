@@ -217,7 +217,7 @@ export function useDragResize({
           { val: cardH - elH, guide: cardH },
         ];
 
-        // Snaps to other elements
+        // Snaps to other elements (edges + centers, including enclosing shape boxes)
         elements.forEach((other) => {
           if (other.id === draggedEl) return;
           xTargets.push(

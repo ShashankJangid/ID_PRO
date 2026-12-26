@@ -8,12 +8,14 @@ export type TextAlign = 'left' | 'center' | 'right';
 export type FontWeight = '300' | '400' | '500' | '600' | '700' | '800' | '900';
 export type CardSide = 'front' | 'back';
 
+export type PhotoSlotKey = 'photo' | 'fatherPhoto' | 'motherPhoto' | 'guardianPhoto';
+
 export type DataField =
   | 'name' | 'role' | 'code' | 'dob' | 'blood' | 'contact'
   | 'address' | 'issued' | 'valid' | 'emergency'
   | 'orgName' | 'orgAddress' | 'orgPhone' | 'orgEmail' | 'orgWebsite' | 'orgTagline' | 'orgEmergency'
   | 'custom1' | 'custom2' | 'custom3'
-  | 'photo'
+  | PhotoSlotKey
   | 'static';
 
 export type ExportFormat = 'pdf' | 'png' | 'print';
@@ -37,13 +39,18 @@ export interface ElementStyle {
   borderRadius?: number; borderWidth?: number; borderColor?: string;
   shapeType?: ShapeType; backgroundColor?: string; gradient?: string;
   opacity?: number; shadow?: string;
+  autoFit?: 'auto' | 'shrink' | 'shrink-wrap' | 'none';
+  minFontSize?: number;
+  paddingX?: number;
+  paddingY?: number;
+  verticalAlign?: 'top' | 'middle' | 'bottom';
 }
 
 export interface CardElement {
   id: string; type: ElementType; field?: DataField; staticText?: string;
   label: string; x: number; y: number; width: number; height: number;
   style: ElementStyle;
-  imageSource?: 'photo' | 'logo' | 'signature1' | 'signature2' | 'background' | 'custom' | 'asset' | `logo_${string}` | `signature_${string}` | `asset_${string}`;
+  imageSource?: PhotoSlotKey | 'logo' | 'signature1' | 'signature2' | 'background' | 'custom' | 'asset' | `logo_${string}` | `signature_${string}` | `asset_${string}`;
   /** For dynamic assets: index into organization.assets[] */
   assetIndex?: number;
   /** For dynamic signatures: index into organization.signatures[] */
@@ -139,7 +146,7 @@ export interface CardData {
   id?: string; name: string; role: string; code: string;
   dob?: string; blood?: string; contact?: string;
   address?: string; issued?: string; valid?: string; emergency?: string;
-  photo?: string;
+  photo?: string; fatherPhoto?: string; motherPhoto?: string; guardianPhoto?: string;
   custom1?: string; custom2?: string; custom3?: string;
   [key: string]: string | undefined;
 }

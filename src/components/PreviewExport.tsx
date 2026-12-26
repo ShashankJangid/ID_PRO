@@ -21,6 +21,7 @@ import type { CardData, ExportFormat } from '@/types';
 import { imageUrlToBase64, runWithConcurrency, compressImageDataUrl } from '@/lib/network-utils';
 import { sanitizeFilename, clampCardDimension } from '@/lib/format-utils';
 import { readFileAsBase64 } from '@/lib/file-utils';
+import { PHOTO_SLOT_KEYS, isPhotoSlot, isRemotePhotoUrl, normalizePhotoUrl } from '@/lib/photo-slots';
 import {
   EXPORT_GOOGLE_FONTS_HREF,
   ensureFontsLoaded,
@@ -69,7 +70,7 @@ const preloadStaticAssets = async (
 
   const checkElements = (elements: any[]) => {
     for (const el of elements) {
-      if (el.type === 'image' && el.imageSource !== 'photo') {
+      if (el.type === 'image' && !isPhotoSlot(el.imageSource)) {
         const url = getImageUrl(el, {} as CardData, organization);
         if (url) {
           urlsToPreload.add(url);
@@ -180,14 +181,15 @@ const PreviewExport: React.FC = () => {
   const healingInFlightRef = React.useRef(false);
   useEffect(() => {
     if (healingInFlightRef.current) return;
-    const rawPhotoTargets = cardDataList
-      .map((c, idx) => ({ idx, photo: c.photo }))
-      .filter(
-        (item): item is { idx: number; photo: string } =>
-          Boolean(item.photo) &&
-          (item.photo!.startsWith('http://') || item.photo!.startsWith('https://') || item.photo!.startsWith('//')) &&
-          !failedUrlsRef.current.has(item.photo!)
-      );
+    const rawPhotoTargets: Array<{ idx: number; slot: (typeof PHOTO_SLOT_KEYS)[number]; url: string }> = [];
+    cardDataList.forEach((c, idx) => {
+      for (const slot of PHOTO_SLOT_KEYS) {
+        const val = c[slot];
+        if (isRemotePhotoUrl(val) && !failedUrlsRef.current.has(val)) {
+          rawPhotoTargets.push({ idx, slot, url: val });
+        }
+      }
+    });
     if (rawPhotoTargets.length === 0) return;
 
     let active = true;
@@ -196,24 +198,23 @@ const PreviewExport: React.FC = () => {
       try {
         for (const target of rawPhotoTargets) {
           if (!active) return;
-          const normalized = target.photo.startsWith('//') ? `https:${target.photo}` : target.photo;
           try {
-            const b64 = await imageUrlToBase64(normalized, { allowPrompt: false, compress: true });
+            const b64 = await imageUrlToBase64(normalizePhotoUrl(target.url), { allowPrompt: false, compress: true });
             if (!active) return;
-            if (b64 && b64 !== target.photo) {
-              // Patch ONLY the matching card in current state so concurrent edits/activeCardIndex stay intact
+            if (b64 && b64 !== target.url) {
+              // Patch ONLY the matching card/slot in current state so concurrent edits/activeCardIndex stay intact
               useAppStore.setState((state) => {
-                const idx = state.cardDataList.findIndex((c) => c.photo === target.photo);
+                const idx = state.cardDataList.findIndex((c) => c[target.slot] === target.url);
                 if (idx === -1) return {};
                 const nextList = [...state.cardDataList];
-                nextList[idx] = { ...nextList[idx], photo: b64 };
+                nextList[idx] = { ...nextList[idx], [target.slot]: b64 };
                 return { cardDataList: nextList };
               });
             } else {
-              failedUrlsRef.current.add(target.photo);
+              failedUrlsRef.current.add(target.url);
             }
           } catch {
-            failedUrlsRef.current.add(target.photo);
+            failedUrlsRef.current.add(target.url);
           }
         }
       } finally {

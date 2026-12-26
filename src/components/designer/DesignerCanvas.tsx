@@ -11,6 +11,7 @@ interface DesignerCanvasProps {
   zoom: number;
   elements: CardElement[];
   selectedElementId: string | null;
+  flaggedElementIds?: Map<string, 'error' | 'warning' | 'info'>;
   guides: { x?: number; y?: number }[];
   cardRef: React.RefObject<HTMLDivElement | null>;
   onMouseDown: (e: React.MouseEvent, elId: string) => void;
@@ -28,6 +29,7 @@ const DesignerCanvas: React.FC<DesignerCanvasProps> = ({
   zoom,
   elements,
   selectedElementId,
+  flaggedElementIds,
   guides,
   cardRef,
   onMouseDown,
@@ -100,6 +102,13 @@ const DesignerCanvas: React.FC<DesignerCanvasProps> = ({
         {/* Selection overlays - perfectly aligned with rendered elements */}
         {elements.map((el) => {
           const isSelected = selectedElementId === el.id;
+          const flagSeverity = flaggedElementIds?.get(el.id);
+          const flagRingClass =
+            flagSeverity === 'error'
+              ? 'ring-1 ring-dashed ring-red-500/80'
+              : flagSeverity === 'warning'
+                ? 'ring-1 ring-dashed ring-amber-500/80'
+                : '';
           return (
             <div
               key={el.id}
@@ -107,7 +116,7 @@ const DesignerCanvas: React.FC<DesignerCanvasProps> = ({
               className={`absolute cursor-move ${
                 isSelected
                   ? 'ring-2 ring-emerald-500 bg-emerald-500/10'
-                  : 'hover:bg-white/5'
+                  : `${flagRingClass} hover:bg-white/5`
               }`}
               style={{
                 left: el.x * zoom,

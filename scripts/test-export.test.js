@@ -36,6 +36,25 @@ import {
   suggestMappings,
   suggestMappingsWithMeta,
 } from '../src/lib/column-mapping.ts';
+import { matchPhotoFilename, isPhotoSlot, PHOTO_SLOTS } from '../src/lib/photo-slots.ts';
+import {
+  sanitizeAddress,
+  sanitizePhone,
+  sanitizeCode,
+  sanitizeBloodGroup,
+  sanitizeDate,
+  sanitizeCardList,
+  cleanText,
+} from '../src/lib/data-sanitize.ts';
+import {
+  computeFittedTextLayout,
+  findEnclosingShape,
+  getResolvedFitMode,
+} from '../src/lib/text-fit.ts';
+import {
+  analyzeTemplateLayout,
+  applyAllAdvisorElementPatches,
+} from '../src/lib/layout-advisor.ts';
 
 test('All built-in templates (50+) specify dpi: 300, unique IDs, loaded fonts, valid local assets, and CR80 size', () => {
   assert.ok(builtInTemplates.length >= 50, `expected 50+ built-in templates, got ${builtInTemplates.length}`);
@@ -338,4 +357,220 @@ test('column-mapping: normalizes headers, avoids false matches, resolves globall
   // Backward-compatible suggestMappings returns clean { excelColumn, field } pairs
   const simple = suggestMappings(headers, rows);
   assert.strictEqual(simple.length, mapped.length);
+});
+
+test('multi-photo slots match exact, suffix, prefix, and subfolder filenames without cross-hijacking', () => {
+  const codeMap = new Map([
+    ['ie0213', 0],
+    ['i-17-11565', 1],
+  ]);
+
+  assert.deepStrictEqual(matchPhotoFilename('IE0213.jpg', codeMap), { cardIndex: 0, slot: 'photo' });
+  assert.deepStrictEqual(matchPhotoFilename('IE0213_father.png', codeMap), { cardIndex: 0, slot: 'fatherPhoto' });
+  assert.deepStrictEqual(matchPhotoFilename('IE0213-MOTHER.jpeg', codeMap), { cardIndex: 0, slot: 'motherPhoto' });
+  assert.deepStrictEqual(matchPhotoFilename('I-17-11565_m.jpg', codeMap), { cardIndex: 1, slot: 'motherPhoto' });
+  assert.deepStrictEqual(matchPhotoFilename('I-17-11565_f.jpg', codeMap), { cardIndex: 1, slot: 'fatherPhoto' });
+  assert.deepStrictEqual(matchPhotoFilename('father_IE0213.jpg', codeMap), { cardIndex: 0, slot: 'fatherPhoto' });
+  assert.deepStrictEqual(matchPhotoFilename('mother-IE0213.webp', codeMap), { cardIndex: 0, slot: 'motherPhoto' });
+  assert.deepStrictEqual(matchPhotoFilename('IE0213_guardian.jpg', codeMap), { cardIndex: 0, slot: 'guardianPhoto' });
+  assert.deepStrictEqual(matchPhotoFilename('IE0213.jpg', codeMap, 'photos/father/IE0213.jpg'), { cardIndex: 0, slot: 'fatherPhoto' });
+  assert.deepStrictEqual(matchPhotoFilename('IE0213.jpg', codeMap, 'parents/mother/IE0213.jpg'), { cardIndex: 0, slot: 'motherPhoto' });
+  assert.strictEqual(matchPhotoFilename('unknown_999.jpg', codeMap), null);
+  assert.strictEqual(isPhotoSlot('fatherPhoto'), true);
+  assert.strictEqual(isPhotoSlot('logo'), false);
+  assert.ok(PHOTO_SLOTS.length >= 4);
+
+  // Column auto-mapping distinguishes student, father, mother, and guardian photo columns cleanly
+  const mapped = suggestMappingsWithMeta([
+    'Admission No',
+    'Student Name',
+    'Student Photo',
+    'Father Photo URL',
+    'Mother Photo URL',
+    'Guardian Photo',
+  ]);
+  const byField = Object.fromEntries(mapped.map((m) => [m.field, m.excelColumn]));
+  assert.strictEqual(byField.photo, 'Student Photo');
+  assert.strictEqual(byField.fatherPhoto, 'Father Photo URL');
+  assert.strictEqual(byField.motherPhoto, 'Mother Photo URL');
+  assert.strictEqual(byField.guardianPhoto, 'Guardian Photo');
+});
+
+test('data-sanitize removes NULL, empty commas, Excel floats, and normalizes fields', () => {
+  // Exact user bug: trailing ", , , NULL" in address
+  assert.strictEqual(
+    sanitizeAddress('M308, 9 FLOOR, SPS HEIGHTS, KANAWANI VILLAGE, INDIRAPURAM, GHAZIABAD, U.P. 201010, , , NULL'),
+    'M308, 9 FLOOR, SPS HEIGHTS, KANAWANI VILLAGE, INDIRAPURAM, GHAZIABAD, U.P. 201010'
+  );
+  assert.strictEqual(sanitizeAddress({ a: 'Line 1', b: null, c: 'NULL', d: '', e: 'Noida' }), 'Line 1, Noida');
+  assert.strictEqual(sanitizeAddress('Sector 3, , Vaishali\n, NULL, \nGhaziabad, NA'), 'Sector 3, Vaishali\nGhaziabad');
+
+  assert.strictEqual(cleanText('NULL'), '');
+  assert.strictEqual(cleanText('undefined'), '');
+  assert.strictEqual(cleanText('  N/A  '), '');
+  assert.strictEqual(cleanText('NaN'), '');
+
+  // Phones keep international prefixes while stripping Excel artifacts
+  assert.strictEqual(sanitizePhone('00971522035532'), '00971522035532');
+  assert.strictEqual(sanitizePhone('+91 93119 90014'), '+91 93119 90014');
+  assert.strictEqual(sanitizePhone('9818478560.0'), '9818478560');
+  assert.strictEqual(sanitizePhone('9.81848E+09'), '9818480000');
+  assert.strictEqual(sanitizePhone('NULL'), '');
+
+  // Code, blood group, dates
+  assert.strictEqual(sanitizeCode('12345.0'), '12345');
+  assert.strictEqual(sanitizeCode('SESC191'), 'SESC191');
+  assert.strictEqual(sanitizeBloodGroup('o + '), 'O+');
+  assert.strictEqual(sanitizeBloodGroup('ab -ve'), 'AB-');
+  assert.strictEqual(sanitizeBloodGroup('NULL'), '');
+  assert.strictEqual(sanitizeDate('00-00-0000'), '');
+  assert.strictEqual(sanitizeDate('1900-01-01'), '');
+  assert.strictEqual(sanitizeDate('NULL'), '');
+  assert.strictEqual(sanitizeDate('1997-12-11'), '11-12-1997');
+
+  const { records, cleanedCount } = sanitizeCardList([
+    {
+      name: 'DANA AMJAD GHAZI ALSANI',
+      role: 'Head Operations-AI',
+      code: 'SESC191',
+      address: '201010, , , NULL',
+      blood: 'o +',
+      emergency: '00971522035532',
+    },
+  ]);
+  assert.strictEqual(records[0].address, '201010');
+  assert.strictEqual(records[0].blood, 'O+');
+  assert.strictEqual(records[0].emergency, '00971522035532');
+  assert.ok(cleanedCount >= 2);
+});
+
+test('text-fit auto-shrinks emergency phone, long name, and multi-line address inside bounds', () => {
+  const pinkBox = {
+    id: 'pink_box',
+    type: 'shape',
+    label: 'Emergency Box',
+    x: 110,
+    y: 620,
+    width: 340,
+    height: 80,
+    zIndex: 2,
+    style: { shapeType: 'rounded-rect', backgroundColor: '#f8a5a5', borderRadius: 12 },
+  };
+  const emergEl = {
+    id: 'emerg_txt',
+    type: 'text',
+    field: 'emergency',
+    label: 'Emergency Number',
+    x: 120,
+    y: 655,
+    width: 180,
+    height: 30,
+    zIndex: 5,
+    style: { fontSize: 28, fontWeight: '700', color: '#000' },
+  };
+
+  assert.strictEqual(getResolvedFitMode(emergEl), 'shrink');
+  assert.strictEqual(findEnclosingShape(emergEl, [pinkBox, emergEl])?.id, 'pink_box');
+
+  const emergFit = computeFittedTextLayout(emergEl, '00971522035532', [pinkBox, emergEl]);
+  assert.strictEqual(emergFit.shrunk, true);
+  assert.ok(emergFit.fontSize < 28 && emergFit.fontSize >= 8);
+  assert.strictEqual(emergFit.overflowsWidth, false);
+
+  const nameEl = {
+    id: 'name_txt',
+    type: 'text',
+    field: 'name',
+    label: 'Name',
+    x: 100,
+    y: 450,
+    width: 240,
+    height: 34,
+    zIndex: 5,
+    style: { fontSize: 26, fontWeight: '800', textTransform: 'uppercase' },
+  };
+  const nameFit = computeFittedTextLayout(nameEl, 'DANA AMJAD GHAZI ALSANI', [nameEl]);
+  assert.strictEqual(nameFit.shrunk, true);
+  assert.strictEqual(nameFit.overflowsWidth, false);
+
+  const addrEl = {
+    id: 'addr_txt',
+    type: 'text',
+    field: 'address',
+    label: 'Address',
+    x: 120,
+    y: 520,
+    width: 220,
+    height: 44,
+    zIndex: 5,
+    style: { fontSize: 16, lineHeight: 1.2 },
+  };
+  assert.strictEqual(getResolvedFitMode(addrEl), 'shrink-wrap');
+  const addrFit = computeFittedTextLayout(
+    addrEl,
+    'M308, 9 FLOOR, SPS HEIGHTS, KANAWANI VILLAGE, INDIRAPURAM, GHAZIABAD, U.P. 201010',
+    [addrEl]
+  );
+  assert.strictEqual(addrFit.shrunk, true);
+  assert.ok(addrFit.fontSize < 16);
+});
+
+test('layout-advisor detects dirty data, shadowed static text, near-aligned labels, and fixes them', () => {
+  const elements = [
+    {
+      id: 'sig_left_lbl',
+      type: 'text',
+      field: 'static',
+      staticText: 'Principal',
+      label: 'Principal',
+      x: 60,
+      y: 880,
+      width: 120,
+      height: 28,
+      zIndex: 5,
+      style: { fontSize: 18, fontWeight: '700' },
+    },
+    {
+      id: 'sig_right_lbl',
+      type: 'text',
+      field: 'static',
+      staticText: 'Admin Head',
+      label: 'Admin Head',
+      x: 420,
+      y: 888,
+      width: 120,
+      height: 28,
+      zIndex: 5,
+      style: { fontSize: 18, fontWeight: '700' },
+    },
+    {
+      id: 'bad_addr',
+      type: 'text',
+      field: 'address',
+      staticText: 'Hardcoded',
+      label: 'Address',
+      x: 60,
+      y: 500,
+      width: 300,
+      height: 60,
+      zIndex: 5,
+      style: { fontSize: 14 },
+    },
+  ];
+  const records = [
+    { name: 'Test', role: 'Staff', code: 'E1', address: '201010, , , NULL' },
+  ];
+
+  const issues = analyzeTemplateLayout(elements, 638, 1010, records);
+  const kinds = new Set(issues.map((i) => i.kind));
+  assert.ok(kinds.has('dirty-data'));
+  assert.ok(kinds.has('shadowed-static'));
+  assert.ok(kinds.has('near-aligned'));
+
+  const fixed = applyAllAdvisorElementPatches(elements, issues);
+  const fixedAddr = fixed.find((e) => e.id === 'bad_addr');
+  const fixedLeft = fixed.find((e) => e.id === 'sig_left_lbl');
+  const fixedRight = fixed.find((e) => e.id === 'sig_right_lbl');
+  assert.strictEqual(fixedAddr.staticText, undefined);
+  assert.strictEqual(fixedLeft.y, fixedRight.y);
 });

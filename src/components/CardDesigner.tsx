@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useCallback, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { PenTool, Save, Download } from 'lucide-react';
+import { PenTool, Save, Download, Sparkles, CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 import { useAppStore } from '@/store';
 import { useDragResize } from '@/hooks/useDragResize';
 import { useDesignerHistory } from '@/hooks/useDesignerHistory';
@@ -11,6 +11,13 @@ import LayersPanel from './designer/LayersPanel';
 import TemplatePropertiesPanel from './designer/TemplatePropertiesPanel';
 import { rescaleElements } from '@/lib/templateAutoFit';
 import { createId } from '@/lib/format-utils';
+import { sanitizeCardList } from '@/lib/data-sanitize';
+import {
+  analyzeTemplateLayout,
+  applyAdvisorElementPatch,
+  applyAllAdvisorElementPatches,
+  type AdvisorIssue,
+} from '@/lib/layout-advisor';
 import type { CardElement, CardTemplate } from '@/types';
 
 const CardDesigner: React.FC = () => {
@@ -20,6 +27,7 @@ const CardDesigner: React.FC = () => {
     addTemplate,
     organization,
     cardDataList,
+    setCardDataList,
     designerSide,
     setDesignerSide,
     selectedElementId,
@@ -34,6 +42,7 @@ const CardDesigner: React.FC = () => {
       addTemplate: s.addTemplate,
       organization: s.organization,
       cardDataList: s.cardDataList,
+      setCardDataList: s.setCardDataList,
       designerSide: s.designerSide,
       setDesignerSide: s.setDesignerSide,
       selectedElementId: s.selectedElementId,
@@ -79,11 +88,88 @@ const CardDesigner: React.FC = () => {
     emergency: '+91-XXXXXXXXXX',
   };
 
+  const [showAdvisor, setShowAdvisor] = useState(false);
+
   const elements = currentTemplate
     ? designerSide === 'front'
       ? currentTemplate.frontElements
       : currentTemplate.backElements
     : [];
+
+  const advisorIssues = useMemo(() => {
+    if (!currentTemplate) return [];
+    return analyzeTemplateLayout(
+      elements,
+      currentTemplate.cardWidth,
+      currentTemplate.cardHeight,
+      cardDataList,
+      organization
+    );
+  }, [currentTemplate, elements, cardDataList, organization]);
+
+  const flaggedElementIds = useMemo(() => {
+    const map = new Map<string, 'error' | 'warning' | 'info'>();
+    const rank = { error: 0, warning: 1, info: 2 };
+    for (const issue of advisorIssues) {
+      if (!issue.elementId) continue;
+      const existing = map.get(issue.elementId);
+      if (!existing || rank[issue.severity] < rank[existing]) {
+        map.set(issue.elementId, issue.severity);
+      }
+    }
+    return map;
+  }, [advisorIssues]);
+
+  const handleApplyIssueFix = useCallback(
+    (issue: AdvisorIssue) => {
+      if (issue.patch?.sanitizeData) {
+        const { records, cleanedCount } = sanitizeCardList(cardDataList);
+        setCardDataList(records);
+        showToast(`Cleaned ${cleanedCount} dirty value(s) across ${records.length} records!`, 'success');
+      }
+      if (issue.patch?.elementUpdates && issue.patch.elementUpdates.length > 0) {
+        setCurrentTemplate((prev) => {
+          if (!prev) return null;
+          const nextTemplate = { ...prev };
+          if (designerSide === 'front') {
+            nextTemplate.frontElements = applyAdvisorElementPatch(prev.frontElements, issue);
+          } else {
+            nextTemplate.backElements = applyAdvisorElementPatch(prev.backElements, issue);
+          }
+          return nextTemplate;
+        }, true);
+        showToast(`Applied fix: ${issue.fixLabel || issue.title}`, 'success');
+      }
+    },
+    [cardDataList, designerSide, setCardDataList, setCurrentTemplate, showToast]
+  );
+
+  const handleApplyAllFixes = useCallback(() => {
+    const hasDirty = advisorIssues.some((i) => i.patch?.sanitizeData);
+    let cleanedCount = 0;
+    if (hasDirty) {
+      const res = sanitizeCardList(cardDataList);
+      setCardDataList(res.records);
+      cleanedCount = res.cleanedCount;
+    }
+    const elementIssues = advisorIssues.filter((i) => i.patch?.elementUpdates?.length);
+    if (elementIssues.length > 0) {
+      setCurrentTemplate((prev) => {
+        if (!prev) return null;
+        const nextTemplate = { ...prev };
+        if (designerSide === 'front') {
+          nextTemplate.frontElements = applyAllAdvisorElementPatches(prev.frontElements, elementIssues);
+        } else {
+          nextTemplate.backElements = applyAllAdvisorElementPatches(prev.backElements, elementIssues);
+        }
+        return nextTemplate;
+      }, true);
+    }
+    showToast(
+      `Applied ${elementIssues.length} layout fix(es)${cleanedCount ? ` and cleaned ${cleanedCount} value(s)` : ''}!`,
+      'success'
+    );
+  }, [advisorIssues, cardDataList, designerSide, setCardDataList, setCurrentTemplate, showToast]);
 
   const selectedElement = elements.find((el) => el.id === selectedElementId);
 
@@ -547,6 +633,22 @@ const CardDesigner: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+            {/* Smart Layout & Data Advisor toggle */}
+            <button
+              type="button"
+              onClick={() => setShowAdvisor((v) => !v)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 border ${
+                advisorIssues.some((i) => i.severity === 'error')
+                  ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
+                  : advisorIssues.length > 0
+                    ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+              }`}
+              title="Inspect overflow, alignment, and dirty data across all imported records"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Advisor {advisorIssues.length > 0 ? `(${advisorIssues.length})` : '✓'}
+            </button>
             {/* Always show Download button for current template design */}
             <button
               onClick={() => handleDownloadTemplate(currentTemplate)}
@@ -576,6 +678,93 @@ const CardDesigner: React.FC = () => {
           </div>
         </div>
 
+        {/* Smart Advisor collapsible bar */}
+        {showAdvisor && (
+          <div className="border-b border-gray-200/20 bg-white/95 dark:bg-[hsl(222,47%,9%)] px-4 py-3 max-h-56 overflow-y-auto z-20">
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-600" />
+                <span className="text-xs font-bold text-gray-900 dark:text-white">
+                  Smart Alignment &amp; Data Advisor
+                </span>
+                <span className="text-[10px] text-gray-500">
+                  Checked {cardDataList.length || 1} record(s) on {designerSide}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {advisorIssues.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleApplyAllFixes}
+                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[10px] font-semibold transition-colors"
+                  >
+                    Fix All ({advisorIssues.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAdvisor(false)}
+                  className="p-1 text-gray-400 hover:text-gray-600 rounded"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            {advisorIssues.length === 0 ? (
+              <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                <CheckCircle2 className="w-4 h-4" />
+                Everything looks cleanly aligned, sanitized, and fitted inside its bounds.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {advisorIssues.map((issue) => (
+                  <div
+                    key={issue.id}
+                    onClick={() => issue.elementId && setSelectedElementId(issue.elementId)}
+                    className={`flex items-start justify-between gap-2 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                      issue.severity === 'error'
+                        ? 'bg-red-50/70 border-red-200 hover:bg-red-50'
+                        : issue.severity === 'warning'
+                          ? 'bg-amber-50/70 border-amber-200 hover:bg-amber-50'
+                          : 'bg-blue-50/70 border-blue-200 hover:bg-blue-50'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      {issue.severity === 'info' ? (
+                        <Info className="w-3.5 h-3.5 text-blue-600 flex-shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertTriangle
+                          className={`w-3.5 h-3.5 flex-shrink-0 mt-0.5 ${
+                            issue.severity === 'error' ? 'text-red-600' : 'text-amber-600'
+                          }`}
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold text-gray-900 truncate">
+                          {issue.elementLabel}: {issue.title}
+                        </p>
+                        <p className="text-[10px] text-gray-600 leading-snug">{issue.detail}</p>
+                      </div>
+                    </div>
+                    {issue.patch && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleApplyIssueFix(issue);
+                        }}
+                        className="px-2 py-1 bg-white border border-gray-300 hover:border-emerald-400 hover:text-emerald-700 text-gray-700 rounded text-[10px] font-semibold flex-shrink-0 transition-colors"
+                      >
+                        {issue.fixLabel || 'Fix'}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Canvas */}
         <DesignerCanvas
           currentTemplate={currentTemplate}
@@ -585,6 +774,7 @@ const CardDesigner: React.FC = () => {
           zoom={zoom}
           elements={elements}
           selectedElementId={selectedElementId}
+          flaggedElementIds={flaggedElementIds}
           guides={guides}
           cardRef={cardRef}
           onMouseDown={handleMouseDown}
@@ -605,6 +795,8 @@ const CardDesigner: React.FC = () => {
           onDuplicateElement={duplicateElement}
           onDeleteElement={deleteElement}
           cardData={demoCard}
+          allRecords={cardDataList}
+          siblingElements={elements}
         />
       ) : (
         <TemplatePropertiesPanel

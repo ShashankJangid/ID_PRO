@@ -6,6 +6,9 @@ import { buildQRData } from '../CardRenderer';
 import { normalizeHexColor } from '@/lib/format-utils';
 import { compressImageDataUrl } from '@/lib/network-utils';
 import { readFileAsBase64 } from '@/lib/file-utils';
+import { PHOTO_SLOTS } from '@/lib/photo-slots';
+import { findEnclosingShape } from '@/lib/text-fit';
+import { evaluateElementWorstCase } from '@/lib/layout-advisor';
 
 /** Split a CSS linear-gradient body on top-level commas (ignoring commas inside rgb()/rgba()). */
 const splitGradientArgs = (inner: string): string[] => {
@@ -49,6 +52,8 @@ interface PropertiesPanelProps {
   onDuplicateElement: (el: CardElement) => void;
   onDeleteElement: (id: string) => void;
   cardData?: CardData;
+  allRecords?: CardData[];
+  siblingElements?: CardElement[];
 }
 
 const dataFieldOptions: { value: DataField; label: string; group?: string }[] = [
@@ -111,6 +116,8 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onDuplicateElement,
   onDeleteElement,
   cardData,
+  allRecords,
+  siblingElements,
 }) => {
   const [alignOpen, setAlignOpen] = React.useState(false);
   const [dimOpen, setDimOpen] = React.useState(true);
@@ -502,7 +509,11 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     }
                     className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
                   >
-                    <option value="photo">Person Photo</option>
+                    <optgroup label="── Person Photos ──">
+                      {PHOTO_SLOTS.map((slot) => (
+                        <option key={slot.key} value={slot.key}>{slot.label}</option>
+                      ))}
+                    </optgroup>
                     <optgroup label="── Logos ──">
                       {(organization.logos || []).length === 0 && (
                         <option value="logo" disabled>No logos (add in Organization)</option>
@@ -835,6 +846,158 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                         />
                       </div>
                     </div>
+
+                    {/* Smart Fit & Box Alignment */}
+                    {(() => {
+                      const siblings = siblingElements || [];
+                      const records = allRecords && allRecords.length > 0 ? allRecords : [demoCard];
+                      const enclosing = findEnclosingShape(selectedElement, siblings);
+                      const worst = evaluateElementWorstCase(selectedElement, siblings, records, organization);
+                      const statusColor =
+                        worst.overflowsWidth || worst.overflowsHeight
+                          ? 'bg-red-50 text-red-700 border-red-200'
+                          : worst.shrunk
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                      const statusText =
+                        worst.overflowsWidth || worst.overflowsHeight
+                          ? `Overflow risk on row ${worst.recordIndex + 1}: "${worst.value.slice(0, 22)}"`
+                          : worst.shrunk
+                            ? `Auto-shrinks to ${worst.fontSize}px on row ${worst.recordIndex + 1} (${worst.checkedRecords} checked)`
+                            : `Fits cleanly across all ${worst.checkedRecords} record(s)`;
+
+                      return (
+                        <div className="pt-2.5 mt-2 border-t border-gray-100 dark:border-gray-800 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">Smart Fit &amp; Box</label>
+                            {enclosing && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const pad = 8;
+                                  onElementUpdate(selectedElement.id, {
+                                    x: Math.round(enclosing.x + pad),
+                                    width: Math.max(20, Math.round(enclosing.width - pad * 2)),
+                                    style: {
+                                      ...selectedElement.style,
+                                      textAlign: 'center',
+                                      autoFit: selectedElement.field === 'address' ? 'shrink-wrap' : 'shrink',
+                                      paddingX: 6,
+                                      verticalAlign: 'middle',
+                                    },
+                                  });
+                                }}
+                                className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors"
+                              >
+                                Center in Box
+                              </button>
+                            )}
+                          </div>
+                          <div>
+                            <label className="block text-[9px] text-gray-500 mb-0.5">Fit Mode</label>
+                            <select
+                              value={selectedElement.style.autoFit || 'auto'}
+                              onChange={(e) =>
+                                onElementUpdate(selectedElement.id, {
+                                  style: { ...selectedElement.style, autoFit: e.target.value as any },
+                                })
+                              }
+                              className="w-full px-2 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-xs outline-none"
+                            >
+                              <option value="auto">Auto (Smart Default)</option>
+                              <option value="shrink">Single-Line Shrink (Phones / Names / IDs)</option>
+                              <option value="shrink-wrap">Wrap &amp; Shrink (Addresses / Notes)</option>
+                              <option value="none">None (Manual)</option>
+                            </select>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <div>
+                              <label className="block text-[9px] text-gray-500 mb-0.5">Min Size</label>
+                              <input
+                                type="number"
+                                min={5}
+                                max={selectedElement.style.fontSize || 24}
+                                value={selectedElement.style.minFontSize ?? ''}
+                                placeholder="8"
+                                onChange={(e) =>
+                                  onElementUpdate(selectedElement.id, {
+                                    style: {
+                                      ...selectedElement.style,
+                                      minFontSize: e.target.value ? Math.max(5, parseInt(e.target.value) || 8) : undefined,
+                                    },
+                                  })
+                                }
+                                className="w-full px-1.5 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-[11px] outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[9px] text-gray-500 mb-0.5">Pad X</label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={40}
+                                value={selectedElement.style.paddingX ?? ''}
+                                placeholder="auto"
+                                onChange={(e) =>
+                                  onElementUpdate(selectedElement.id, {
+                                    style: {
+                                      ...selectedElement.style,
+                                      paddingX: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value) || 0),
+                                    },
+                                  })
+                                }
+                                className="w-full px-1.5 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-[11px] outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[9px] text-gray-500 mb-0.5">Pad Y</label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={40}
+                                value={selectedElement.style.paddingY ?? ''}
+                                placeholder="auto"
+                                onChange={(e) =>
+                                  onElementUpdate(selectedElement.id, {
+                                    style: {
+                                      ...selectedElement.style,
+                                      paddingY: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value) || 0),
+                                    },
+                                  })
+                                }
+                                className="w-full px-1.5 py-1 border border-gray-300 dark:border-gray-700 bg-white dark:bg-[hsl(222,47%,11%)] text-gray-900 dark:text-white rounded text-[11px] outline-none"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[9px] text-gray-500 mb-0.5">Vertical Align</label>
+                            <div className="flex bg-gray-100 dark:bg-slate-900 rounded p-0.5">
+                              {(['top', 'middle', 'bottom'] as const).map((va) => (
+                                <button
+                                  key={va}
+                                  type="button"
+                                  onClick={() =>
+                                    onElementUpdate(selectedElement.id, {
+                                      style: { ...selectedElement.style, verticalAlign: va },
+                                    })
+                                  }
+                                  className={`flex-1 py-0.5 rounded text-[10px] font-medium capitalize transition-all ${
+                                    (selectedElement.style.verticalAlign || 'top') === va
+                                      ? 'bg-white dark:bg-emerald-600 text-gray-900 dark:text-white shadow-sm'
+                                      : 'text-gray-500'
+                                  }`}
+                                >
+                                  {va}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className={`px-2 py-1.5 rounded-lg border text-[10px] font-medium leading-snug ${statusColor}`}>
+                            {statusText}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </>
                 )}
 

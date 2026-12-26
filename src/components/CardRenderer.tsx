@@ -4,40 +4,9 @@ import type { CardTemplate, CardData, CardElement, Organization, QRFieldKey } fr
 import { getFieldValue } from '@/store';
 import { encodeCode128B } from '@/lib/barcode';
 import { parseLineHeightMultiplier, isSafeCanvaEmbedUrl } from '@/lib/format-utils';
-
-/** Helper to measure text width using a HTML5 canvas */
-function measureTextWidth(text: string, font: string): number {
-  if (typeof document === 'undefined') return 0;
-  const canvas = (measureTextWidth as any).canvas || ((measureTextWidth as any).canvas = document.createElement('canvas'));
-  const context = canvas.getContext('2d');
-  if (!context) return 0;
-  context.font = font;
-  return context.measureText(text).width;
-}
-
-/** Helper to scale down font size until it fits container width */
-function getFittedFontSize(
-  text: string,
-  maxWidth: number,
-  originalSize: number,
-  fontWeight: string,
-  fontFamily: string,
-  letterSpacing: number = 0
-): number {
-  if (!maxWidth || maxWidth <= 0 || !text) return originalSize;
-  let size = originalSize;
-  const minSize = 6;
-  while (size > minSize) {
-    const fontStr = `${fontWeight} ${size}px ${fontFamily}`;
-    const extraWidth = letterSpacing > 0 ? letterSpacing * Math.max(0, text.length - 1) : 0;
-    const measuredWidth = measureTextWidth(text, fontStr) + extraWidth;
-    if (measuredWidth <= maxWidth) {
-      return size;
-    }
-    size -= 0.5;
-  }
-  return minSize;
-}
+import { isPhotoSlot, getCardPhotoValue } from '@/lib/photo-slots';
+import { sanitizeFieldValue } from '@/lib/data-sanitize';
+import { computeFittedTextLayout } from '@/lib/text-fit';
 
 interface CardRendererProps {
   template: CardTemplate;
@@ -83,8 +52,11 @@ export function getImageUrl(
     return Number.isInteger(idx) && idx >= 0 ? (organization.assets?.[idx]?.data || null) : null;
   }
 
+  if (isPhotoSlot(src)) {
+    return getCardPhotoValue(cardData, src) || null;
+  }
+
   switch (src) {
-    case 'photo': return cardData.photo || null;
     case 'logo': return organization.logos?.[0]?.data || organization.logo || null;
     case 'signature1': return organization.signatures?.[0]?.data || organization.signature1 || null;
     case 'signature2': return organization.signatures?.[1]?.data || organization.signature2 || null;
@@ -103,11 +75,11 @@ function getQRFieldValue(
   org: Organization
 ): string {
   switch (key) {
-    case 'orgName': return org.name || '';
-    case 'orgPhone': return org.phone || '';
-    case 'orgEmail': return org.email || '';
-    case 'orgWebsite': return org.website || '';
-    default: return (cardData as Record<string, string | undefined>)[key] || '';
+    case 'orgName': return sanitizeFieldValue('orgName', org.name);
+    case 'orgPhone': return sanitizeFieldValue('orgPhone', org.phone);
+    case 'orgEmail': return sanitizeFieldValue('orgEmail', org.email);
+    case 'orgWebsite': return sanitizeFieldValue('orgWebsite', org.website);
+    default: return sanitizeFieldValue(key, (cardData as Record<string, string | undefined>)[key]);
   }
 }
 
@@ -150,9 +122,11 @@ function renderElement(
   el: CardElement,
   cardData: CardData,
   org: Organization,
-  isExport: boolean
+  isExport: boolean,
+  siblingElements: CardElement[]
 ): React.ReactNode {
-  const value = el.field ? getFieldValue(cardData, el.field, org) : '';
+  const rawValue = el.field ? getFieldValue(cardData, el.field, org) : '';
+  const value = el.field && el.field !== 'static' ? sanitizeFieldValue(el.field, rawValue) : rawValue;
   const displayText = el.staticText || value || (!isExport && el.field ? `[${el.label}]` : '');
   const imgUrl = el.imageSource ? getImageUrl(el, cardData, org) : (el.staticImageUrl || null);
 
@@ -176,44 +150,38 @@ function renderElement(
 
   switch (el.type) {
     case 'text': {
-      const isAutoScalingField = el.field === 'name' || el.field === 'role';
-      const originalFontSize = s.fontSize || 14;
       const fontFamily = s.fontFamily || 'Inter, sans-serif';
       const fontWeight = s.fontWeight || '400';
-
-      // Apply textTransform BEFORE measuring so uppercase widths aren't underestimated
-      const measuredText =
-        s.textTransform === 'uppercase'
-          ? displayText.toUpperCase()
-          : s.textTransform === 'lowercase'
-            ? displayText.toLowerCase()
-            : displayText;
-
-      const paddingX = s.backgroundColor ? 16 : 0;
-      const maxWidth = el.width ? el.width - paddingX : 0;
-
-      const fittedFontSize = isAutoScalingField && maxWidth > 0
-        ? getFittedFontSize(measuredText, maxWidth, originalFontSize, fontWeight, fontFamily, s.letterSpacing)
-        : originalFontSize;
+      const fit = computeFittedTextLayout(el, displayText, siblingElements);
+      const isSingleLineShrink = fit.mode === 'shrink';
+      const isBounded = fit.mode !== 'none';
+      const vAlign = s.verticalAlign || (isSingleLineShrink ? 'middle' : 'top');
+      const justifyContent =
+        vAlign === 'middle' ? 'center' : vAlign === 'bottom' ? 'flex-end' : 'flex-start';
 
       const textStyle: React.CSSProperties = {
         ...baseStyle,
-        fontSize: fittedFontSize,
-        fontFamily: fontFamily,
-        fontWeight: fontWeight,
+        height: isBounded ? el.height : 'auto',
+        minHeight: el.height,
+        fontSize: fit.fontSize,
+        fontFamily,
+        fontWeight,
         color: s.color || '#000',
         textAlign: (s.textAlign as any) || 'left',
         letterSpacing: s.letterSpacing,
         lineHeight: String(parseLineHeightMultiplier(s.lineHeight, 1.15)),
         textTransform: s.textTransform || 'none',
-        display: 'block',
-        wordBreak: isAutoScalingField ? 'keep-all' : 'break-word',
-        whiteSpace: isAutoScalingField ? 'nowrap' : 'pre-wrap',
-        overflow: isAutoScalingField ? 'hidden' : 'visible',
-        textOverflow: isAutoScalingField ? 'ellipsis' : undefined,
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent,
+        wordBreak: isSingleLineShrink ? 'keep-all' : 'normal',
+        overflowWrap: isSingleLineShrink ? 'normal' : 'break-word',
+        whiteSpace: isSingleLineShrink ? 'nowrap' : 'pre-wrap',
+        overflow: isBounded ? 'hidden' : 'visible',
+        textOverflow: isSingleLineShrink ? 'ellipsis' : undefined,
         backgroundColor: s.backgroundColor || 'transparent',
         borderRadius: s.borderRadius,
-        padding: s.backgroundColor ? '4px 8px' : 0,
+        padding: `${fit.paddingY}px ${fit.paddingX}px`,
       };
       return (
         <div key={el.id} data-element-type="text" style={textStyle}>
@@ -448,7 +416,7 @@ const CardRenderer: React.FC<CardRendererProps> = ({
     <div className={`id-card-render ${className}`.trim()} style={cardStyle}>
       {/* Background — Canva Embed Iframe, Cached Background, or Static Image */}
       {renderBackground()}
-      {elements.map((el) => renderElement(el, cardData, organization, isExport))}
+      {elements.map((el) => renderElement(el, cardData, organization, isExport, elements))}
     </div>
   );
 };

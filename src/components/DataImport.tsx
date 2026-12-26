@@ -29,6 +29,20 @@ import {
   runWithConcurrency,
 } from '@/lib/network-utils';
 import { createId, parseSpreadsheetDate } from '@/lib/format-utils';
+import {
+  sanitizeAddress,
+  sanitizeFieldValue,
+  sanitizeCardList,
+  cleanText,
+} from '@/lib/data-sanitize';
+import {
+  PHOTO_SLOTS,
+  PHOTO_SLOT_KEYS,
+  matchPhotoFilename,
+  isRemotePhotoUrl,
+  normalizePhotoUrl,
+} from '@/lib/photo-slots';
+import type { PhotoSlotKey } from '@/types';
 
 export { validateTargetUrl, imageUrlToBase64 };
 
@@ -117,34 +131,9 @@ export function parseCurl(curlString: string): { url: string; options: RequestIn
   };
 }
 
-// Format any address array or object into a single formatted string representation
+// Format any address array or object into a clean sanitized string representation
 export function formatAddressValue(val: any): string {
-  if (val === null || val === undefined) return '';
-  if (typeof val === 'string') return val.trim();
-  if (typeof val === 'number') return String(val);
-  if (Array.isArray(val)) {
-    return val.map(item => formatAddressValue(item)).filter(Boolean).join(', ');
-  }
-  if (typeof val === 'object') {
-    const parts: string[] = [];
-    const collect = (o: any) => {
-      if (o === null || o === undefined) return;
-      if (typeof o !== 'object') {
-        parts.push(String(o).trim());
-        return;
-      }
-      if (Array.isArray(o)) {
-        o.forEach(item => collect(item));
-        return;
-      }
-      for (const k of Object.keys(o)) {
-        collect(o[k]);
-      }
-    };
-    collect(val);
-    return parts.filter(Boolean).join(', ');
-  }
-  return String(val).trim();
+  return sanitizeAddress(val);
 }
 
 // Helper to check if an object contains nested objects (excluding arrays/null)
@@ -286,7 +275,10 @@ const fieldLabels: Record<DataField, string> = {
   custom1: 'Custom Field 1',
   custom2: 'Custom Field 2',
   custom3: 'Custom Field 3',
-  photo: 'Photo (Image URL)',
+  photo: 'Student Photo (Image URL)',
+  fatherPhoto: 'Father Photo (Image URL)',
+  motherPhoto: 'Mother Photo (Image URL)',
+  guardianPhoto: 'Guardian Photo (Image URL)',
   static: 'Static Text',
 };
 
@@ -323,11 +315,14 @@ const DataImport: React.FC = () => {
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editForm, setEditForm] = useState<Partial<CardData>>({});
   const fileRef = useRef<HTMLInputElement>(null);
-  const photoRef = useRef<HTMLInputElement>(null);
-  const editPhotoRef = useRef<HTMLInputElement>(null);
   const bulkPhotoRef = useRef<HTMLInputElement>(null);
-  const [bulkPhotoStats, setBulkPhotoStats] = useState<{ matched: number; unmatched: string[] } | null>(null);
+  const [bulkPhotoStats, setBulkPhotoStats] = useState<{
+    matched: number;
+    bySlot: Partial<Record<PhotoSlotKey, number>>;
+    unmatched: string[];
+  } | null>(null);
   const [bulkPhotoLoading, setBulkPhotoLoading] = useState(false);
+  const [erpPhotoTargetSlot, setErpPhotoTargetSlot] = useState<PhotoSlotKey>('photo');
 
   // ERP API State
   const [importMethod, setImportMethod] = useState<'file' | 'api' | 'both'>('file');
@@ -479,8 +474,8 @@ const DataImport: React.FC = () => {
         return hdrs.map((key) => {
           const val = rec[key];
           if (val === null || val === undefined) return '';
-          if (typeof val === 'object') return JSON.stringify(val);
-          return String(val).trim();
+          if (typeof val === 'object') return sanitizeAddress(val);
+          return cleanText(val);
         });
       });
 
@@ -630,8 +625,8 @@ const DataImport: React.FC = () => {
         return hdrs.map((key) => {
           const val = rec[key];
           if (val === null || val === undefined) return '';
-          if (typeof val === 'object') return JSON.stringify(val);
-          return String(val).trim();
+          if (typeof val === 'object') return sanitizeAddress(val);
+          return cleanText(val);
         });
       });
 
@@ -794,20 +789,23 @@ const DataImport: React.FC = () => {
 
       return {
         id: createId(`card_both_${idx}`),
-        name: finalName,
-        role: getValue(erpRow, excelRow, 'role'),
-        code: finalCode,
-        dob: parseDate(getValue(erpRow, excelRow, 'dob')),
-        blood: getValue(erpRow, excelRow, 'blood'),
-        contact: getValue(erpRow, excelRow, 'contact'),
-        address: getValue(erpRow, excelRow, 'address'),
-        issued: parseDate(getValue(erpRow, excelRow, 'issued')),
-        valid: parseDate(getValue(erpRow, excelRow, 'valid')),
-        emergency: getValue(erpRow, excelRow, 'emergency'),
-        custom1: getValue(erpRow, excelRow, 'custom1'),
-        custom2: getValue(erpRow, excelRow, 'custom2'),
-        custom3: getValue(erpRow, excelRow, 'custom3'),
+        name: sanitizeFieldValue('name', finalName),
+        role: sanitizeFieldValue('role', getValue(erpRow, excelRow, 'role')),
+        code: sanitizeFieldValue('code', finalCode),
+        dob: sanitizeFieldValue('dob', parseDate(getValue(erpRow, excelRow, 'dob'))),
+        blood: sanitizeFieldValue('blood', getValue(erpRow, excelRow, 'blood')),
+        contact: sanitizeFieldValue('contact', getValue(erpRow, excelRow, 'contact')),
+        address: sanitizeFieldValue('address', getValue(erpRow, excelRow, 'address')),
+        issued: sanitizeFieldValue('issued', parseDate(getValue(erpRow, excelRow, 'issued'))),
+        valid: sanitizeFieldValue('valid', parseDate(getValue(erpRow, excelRow, 'valid'))),
+        emergency: sanitizeFieldValue('emergency', getValue(erpRow, excelRow, 'emergency')),
+        custom1: sanitizeFieldValue('custom1', getValue(erpRow, excelRow, 'custom1')),
+        custom2: sanitizeFieldValue('custom2', getValue(erpRow, excelRow, 'custom2')),
+        custom3: sanitizeFieldValue('custom3', getValue(erpRow, excelRow, 'custom3')),
         photo: getValue(erpRow, excelRow, 'photo'),
+        fatherPhoto: getValue(erpRow, excelRow, 'fatherPhoto'),
+        motherPhoto: getValue(erpRow, excelRow, 'motherPhoto'),
+        guardianPhoto: getValue(erpRow, excelRow, 'guardianPhoto'),
       };
     });
 
@@ -874,20 +872,23 @@ const DataImport: React.FC = () => {
 
     const parsed: CardData[] = rows.map((row, idx) => ({
       id: createId(`card_${idx}`),
-      name: row[nameIdx] || '',
-      role: getValue(row, 'role'),
-      code: row[codeIdx] || '',
-      dob: parseDate(getValue(row, 'dob')),
-      blood: getValue(row, 'blood'),
-      contact: getValue(row, 'contact'),
-      address: getValue(row, 'address'),
-      issued: parseDate(getValue(row, 'issued')),
-      valid: parseDate(getValue(row, 'valid')),
-      emergency: getValue(row, 'emergency'),
-      custom1: getValue(row, 'custom1'),
-      custom2: getValue(row, 'custom2'),
-      custom3: getValue(row, 'custom3'),
+      name: sanitizeFieldValue('name', row[nameIdx]),
+      role: sanitizeFieldValue('role', getValue(row, 'role')),
+      code: sanitizeFieldValue('code', row[codeIdx]),
+      dob: sanitizeFieldValue('dob', parseDate(getValue(row, 'dob'))),
+      blood: sanitizeFieldValue('blood', getValue(row, 'blood')),
+      contact: sanitizeFieldValue('contact', getValue(row, 'contact')),
+      address: sanitizeFieldValue('address', getValue(row, 'address')),
+      issued: sanitizeFieldValue('issued', parseDate(getValue(row, 'issued'))),
+      valid: sanitizeFieldValue('valid', parseDate(getValue(row, 'valid'))),
+      emergency: sanitizeFieldValue('emergency', getValue(row, 'emergency')),
+      custom1: sanitizeFieldValue('custom1', getValue(row, 'custom1')),
+      custom2: sanitizeFieldValue('custom2', getValue(row, 'custom2')),
+      custom3: sanitizeFieldValue('custom3', getValue(row, 'custom3')),
       photo: getValue(row, 'photo'),
+      fatherPhoto: getValue(row, 'fatherPhoto'),
+      motherPhoto: getValue(row, 'motherPhoto'),
+      guardianPhoto: getValue(row, 'guardianPhoto'),
     }));
 
     setImportedData(parsed);
@@ -913,26 +914,24 @@ const DataImport: React.FC = () => {
     setIsConfirming(true);
     showToast('Importing records and downloading photos...', 'info');
 
-    const isPhotoUrl = (val: string) =>
-      val.startsWith('http://') || val.startsWith('https://') || val.startsWith('//');
-
-    const normalisePhotoUrl = (val: string) =>
-      val.startsWith('//') ? `https:${val}` : val;
-
     try {
       let failedPhotos = 0;
-      const updatedList = await runWithConcurrency(importedData, 5, async (card) => {
-        if (card.photo && isPhotoUrl(card.photo)) {
-          try {
-            const b64 = await imageUrlToBase64(normalisePhotoUrl(card.photo), { compress: true });
-            return { ...card, photo: b64 };
-          } catch {
-            // Preserve the original photo URL so transient errors don't erase data
-            failedPhotos++;
-            return card;
+      const { records: cleanedRecords, cleanedCount } = sanitizeCardList(importedData);
+      const updatedList = await runWithConcurrency(cleanedRecords, 5, async (card) => {
+        const nextCard = { ...card };
+        for (const slot of PHOTO_SLOT_KEYS) {
+          const val = nextCard[slot];
+          if (isRemotePhotoUrl(val)) {
+            try {
+              const b64 = await imageUrlToBase64(normalizePhotoUrl(val), { compress: true });
+              nextCard[slot] = b64;
+            } catch {
+              // Preserve original photo URL so transient errors don't erase data
+              failedPhotos++;
+            }
           }
         }
-        return card;
+        return nextCard;
       });
 
       useAppStore.getState().setColumnMappings(columnMappings);
@@ -949,10 +948,11 @@ const DataImport: React.FC = () => {
       setErpJoinKey('');
       setExcelJoinKey('');
       setBothMappings({} as any);
+      const cleanNote = cleanedCount > 0 ? ` • Cleaned ${cleanedCount} null/comma artifact(s)` : '';
       if (failedPhotos > 0) {
-        showToast(`Imported ${updatedList.length} records (${failedPhotos} photo URL(s) could not be embedded and were kept as links).`, 'info');
+        showToast(`Imported ${updatedList.length} records${cleanNote} (${failedPhotos} photo URL(s) kept as links).`, 'info');
       } else {
-        showToast(`Successfully imported ${updatedList.length} records!`, 'success');
+        showToast(`Successfully imported ${updatedList.length} records${cleanNote}!`, 'success');
       }
     } catch (err: any) {
       showToast('Error during import: ' + err.message, 'error');
@@ -1003,6 +1003,7 @@ const DataImport: React.FC = () => {
     });
 
     let matched = 0;
+    const bySlot: Partial<Record<PhotoSlotKey, number>> = {};
     const unmatched: string[] = [];
     const updatedList = [...cardDataList];
 
@@ -1019,14 +1020,14 @@ const DataImport: React.FC = () => {
         unmatched.push(`${file.name} (skipped: invalid or >5MB)`);
         continue;
       }
-      // Strip extension from filename
-      const nameWithoutExt = file.name.replace(/\.[^/.]+$/, '').trim().toLowerCase();
-      const idx = codeMap.get(nameWithoutExt);
-      if (idx !== undefined) {
+      const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+      const hit = matchPhotoFilename(file.name, codeMap, relativePath);
+      if (hit) {
         try {
           const rawB64 = await toBase64(file);
           const b64 = await compressImageDataUrl(rawB64, 600, 0.82);
-          updatedList[idx] = { ...updatedList[idx], photo: b64 };
+          updatedList[hit.cardIndex] = { ...updatedList[hit.cardIndex], [hit.slot]: b64 };
+          bySlot[hit.slot] = (bySlot[hit.slot] || 0) + 1;
           matched++;
         } catch {
           unmatched.push(file.name);
@@ -1037,7 +1038,7 @@ const DataImport: React.FC = () => {
     }
 
     setCardDataList(updatedList);
-    setBulkPhotoStats({ matched, unmatched });
+    setBulkPhotoStats({ matched, bySlot, unmatched });
     setBulkPhotoLoading(false);
     showToast(`${matched} photo(s) matched & assigned automatically!`, matched > 0 ? 'success' : 'info');
     e.target.value = '';
@@ -1065,25 +1066,34 @@ const DataImport: React.FC = () => {
 
     const updatedList = await runWithConcurrency(cardDataList, 4, async (origCard) => {
       const card = { ...origCard };
-      let photoUrl = '';
 
       if (erpFetchMode === 'url_pattern' && erpPhotoUrlPattern.trim()) {
         const codeVal = card.code || card.id || card.name || '';
-        photoUrl = erpPhotoUrlPattern
+        const photoUrl = erpPhotoUrlPattern
           .replace(/{code}/gi, encodeURIComponent(codeVal))
           .replace(/{id}/gi, encodeURIComponent(codeVal))
           .replace(/{name}/gi, encodeURIComponent(card.name || ''));
+        if (isRemotePhotoUrl(photoUrl)) {
+          try {
+            const base64 = await imageUrlToBase64(normalizePhotoUrl(photoUrl), { compress: true });
+            card[erpPhotoTargetSlot] = base64;
+            matchedCount++;
+          } catch (err) {
+            console.warn(`Failed to fetch ${erpPhotoTargetSlot} for ${card.name} (${photoUrl}):`, err);
+          }
+        }
       } else {
-        photoUrl = card.photo || '';
-      }
-
-      if (photoUrl && (photoUrl.startsWith('http://') || photoUrl.startsWith('https://'))) {
-        try {
-          const base64 = await imageUrlToBase64(photoUrl, { compress: true });
-          card.photo = base64;
-          matchedCount++;
-        } catch (err) {
-          console.warn(`Failed to fetch photo for ${card.name} (${photoUrl}):`, err);
+        for (const slot of PHOTO_SLOT_KEYS) {
+          const photoUrl = card[slot] || '';
+          if (isRemotePhotoUrl(photoUrl)) {
+            try {
+              const base64 = await imageUrlToBase64(normalizePhotoUrl(photoUrl), { compress: true });
+              card[slot] = base64;
+              matchedCount++;
+            } catch (err) {
+              console.warn(`Failed to fetch ${slot} for ${card.name} (${photoUrl}):`, err);
+            }
+          }
         }
       }
 
@@ -1435,54 +1445,54 @@ const DataImport: React.FC = () => {
             <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4">Manual Entry</h3>
             <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">Edit the current card data directly:</p>
             <div className="flex gap-6 mb-4">
-              {/* Photo upload */}
-              <div className="flex flex-col items-center gap-2">
-                <div
-                  onClick={() => photoRef.current?.click()}
-                  className="w-24 h-24 rounded-xl border-2 border-dashed border-gray-300 hover:border-emerald-400 cursor-pointer overflow-hidden flex items-center justify-center bg-gray-50 hover:bg-emerald-50/30 transition-all"
-                >
-                  {activeCard?.photo ? (
-                    <img
-                      src={activeCard.photo}
-                      alt="Photo"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <UserCircle2 className="w-10 h-10 text-gray-300" />
-                  )}
-                </div>
-                <span className="text-[10px] font-semibold text-gray-500 uppercase">Photo</span>
-                <input
-                  ref={photoRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (!file) return;
-                    if (file.size > 5 * 1024 * 1024) {
-                      showToast('Image must be under 5MB', 'error');
-                      return;
-                    }
-                    try {
-                      const raw = await readFileAsBase64(file);
-                      const base64 = await compressImageDataUrl(raw, 600, 0.82);
-                      updateActiveCard({ photo: base64 });
-                      showToast('Photo updated!', 'success');
-                    } catch {
-                      showToast('Failed to read image file', 'error');
-                    }
-                  }}
-                />
-                {activeCard?.photo && (
-                  <button
-                    onClick={() => updateActiveCard({ photo: undefined })}
-                    className="text-[10px] text-red-400 hover:text-red-600 transition-colors"
-                  >
-                    Remove
-                  </button>
-                )}
+              {/* Multi-slot photo uploads (Student / Father / Mother / Guardian) */}
+              <div className="grid grid-cols-2 gap-2.5 flex-shrink-0">
+                {PHOTO_SLOTS.map((slot) => {
+                  const val = activeCard?.[slot.key];
+                  return (
+                    <div key={slot.key} className="flex flex-col items-center gap-1">
+                      <label className="w-16 h-16 rounded-xl border-2 border-dashed border-gray-300 hover:border-emerald-400 cursor-pointer overflow-hidden flex items-center justify-center bg-gray-50 hover:bg-emerald-50/30 transition-all">
+                        {val ? (
+                          <img src={val} alt={slot.shortLabel} className="w-full h-full object-cover" />
+                        ) : (
+                          <UserCircle2 className="w-7 h-7 text-gray-300" />
+                        )}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            if (file.size > 5 * 1024 * 1024) {
+                              showToast('Image must be under 5MB', 'error');
+                              return;
+                            }
+                            try {
+                              const raw = await readFileAsBase64(file);
+                              const base64 = await compressImageDataUrl(raw, 600, 0.82);
+                              updateActiveCard({ [slot.key]: base64 });
+                              showToast(`${slot.shortLabel} photo updated!`, 'success');
+                            } catch {
+                              showToast('Failed to read image file', 'error');
+                            }
+                          }}
+                        />
+                      </label>
+                      <span className="text-[10px] font-semibold text-gray-500 uppercase">{slot.shortLabel}</span>
+                      {val && (
+                        <button
+                          type="button"
+                          onClick={() => updateActiveCard({ [slot.key]: undefined })}
+                          className="text-[9px] text-red-400 hover:text-red-600 transition-colors"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               {/* Text fields */}
@@ -1537,7 +1547,7 @@ const DataImport: React.FC = () => {
                       <>
                         <FolderOpen className="w-6 h-6 text-emerald-500" />
                         <p className="text-xs font-bold text-gray-800">Select Local Photos Folder</p>
-                        <p className="text-[10px] text-gray-400">Filename must match ID / Roll No.</p>
+                        <p className="text-[10px] text-gray-400">ID.jpg, ID_father.jpg, ID_mother.jpg, or subfolders</p>
                       </>
                     )}
                   </div>
@@ -1565,9 +1575,14 @@ const DataImport: React.FC = () => {
                 {/* Match results */}
                 {bulkPhotoStats && (
                   <div className="mt-3 space-y-2">
-                    <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
                       <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-                      {bulkPhotoStats.matched} photo(s) matched &amp; assigned
+                      <span>{bulkPhotoStats.matched} photo(s) matched &amp; assigned</span>
+                      {PHOTO_SLOTS.filter((s) => (bulkPhotoStats.bySlot[s.key] || 0) > 0).map((s) => (
+                        <span key={s.key} className="text-[10px] bg-white/80 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded-full font-semibold">
+                          {s.shortLabel}: {bulkPhotoStats.bySlot[s.key]}
+                        </span>
+                      ))}
                     </div>
                     {bulkPhotoStats.unmatched.length > 0 && (
                       <div className="bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
@@ -2104,66 +2119,57 @@ const DataImport: React.FC = () => {
               </button>
             </div>
             <div className="grid grid-cols-2 gap-3 px-6 py-4 flex-1 min-h-0 overflow-y-auto">
-              {/* Photo upload in modal */}
-              <div className="col-span-2 flex items-center gap-4 pb-3 border-b border-gray-100">
-                <div
-                  onClick={() => editPhotoRef.current?.click()}
-                  className="w-20 h-20 rounded-xl border-2 border-dashed border-gray-300 hover:border-emerald-400 cursor-pointer overflow-hidden flex items-center justify-center bg-gray-50 hover:bg-emerald-50/30 transition-all flex-shrink-0"
-                >
-                  {editForm.photo ? (
-                    <img src={editForm.photo} alt="Photo" className="w-full h-full object-cover" />
-                  ) : (
-                    <UserCircle2 className="w-9 h-9 text-gray-300" />
-                  )}
-                </div>
-                <div>
-                  <p className="text-xs font-semibold text-gray-700 mb-1">Profile Photo</p>
-                  <p className="text-[10px] text-gray-400 mb-2">JPG, PNG or WEBP · Max 5MB</p>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => editPhotoRef.current?.click()}
-                      className="px-3 py-1 bg-emerald-50 text-emerald-700 rounded-lg text-[10px] font-semibold hover:bg-emerald-100 transition-colors"
-                    >
-                      {editForm.photo ? 'Change' : 'Upload'}
-                    </button>
-                    {editForm.photo && (
-                      <button
-                        type="button"
-                        onClick={() => setEditForm((prev) => ({ ...prev, photo: undefined }))}
-                        className="px-3 py-1 bg-red-50 text-red-500 rounded-lg text-[10px] font-semibold hover:bg-red-100 transition-colors"
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    ref={editPhotoRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!file) return;
-                      if (file.size > 5 * 1024 * 1024) {
-                        showToast('Image must be under 5MB', 'error');
-                        return;
-                      }
-                      try {
-                        const raw = await readFileAsBase64(file);
-                        const base64 = await compressImageDataUrl(raw, 600, 0.82);
-                        setEditForm((prev) => ({ ...prev, photo: base64 }));
-                      } catch {
-                        showToast('Failed to read image file', 'error');
-                      }
-                    }}
-                  />
-                </div>
+              {/* Multi-slot photo uploads in Edit modal */}
+              <div className="col-span-2 grid grid-cols-4 gap-3 pb-3 border-b border-gray-100">
+                {PHOTO_SLOTS.map((slot) => {
+                  const val = editForm[slot.key];
+                  return (
+                    <div key={slot.key} className="flex flex-col items-center gap-1.5">
+                      <label className="w-16 h-16 rounded-xl border-2 border-dashed border-gray-300 hover:border-emerald-400 cursor-pointer overflow-hidden flex items-center justify-center bg-gray-50 hover:bg-emerald-50/30 transition-all">
+                        {val ? (
+                          <img src={val} alt={slot.shortLabel} className="w-full h-full object-cover" />
+                        ) : (
+                          <UserCircle2 className="w-8 h-8 text-gray-300" />
+                        )}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            if (file.size > 5 * 1024 * 1024) {
+                              showToast('Image must be under 5MB', 'error');
+                              return;
+                            }
+                            try {
+                              const raw = await readFileAsBase64(file);
+                              const base64 = await compressImageDataUrl(raw, 600, 0.82);
+                              setEditForm((prev) => ({ ...prev, [slot.key]: base64 }));
+                            } catch {
+                              showToast('Failed to read image file', 'error');
+                            }
+                          }}
+                        />
+                      </label>
+                      <span className="text-[10px] font-semibold text-gray-600">{slot.shortLabel}</span>
+                      {val && (
+                        <button
+                          type="button"
+                          onClick={() => setEditForm((prev) => ({ ...prev, [slot.key]: undefined }))}
+                          className="text-[9px] text-red-400 hover:text-red-600"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               {Object.entries(editForm)
-                .filter(([key]) => key !== 'id' && key !== 'photo')
+                .filter(([key]) => key !== 'id' && !(PHOTO_SLOT_KEYS as string[]).includes(key))
                 .map(([key, value]) => (
                   <div key={key} className={key === 'address' ? 'col-span-2' : ''}>
                     <label className="block text-[10px] font-semibold text-gray-500 dark:text-gray-400 uppercase mb-1">
@@ -2259,8 +2265,20 @@ const DataImport: React.FC = () => {
               </div>
 
               {erpFetchMode === 'url_pattern' && (
-                <div className="space-y-1.5 pl-7">
-                  <label className="text-[11px] font-semibold text-gray-700 dark:text-gray-300">ERP Photo URL Pattern:</label>
+                <div className="space-y-2 pl-7">
+                  <div>
+                    <label className="text-[11px] font-semibold text-gray-700 dark:text-gray-300 block mb-1">Assign To Photo Slot:</label>
+                    <select
+                      value={erpPhotoTargetSlot}
+                      onChange={(e) => setErpPhotoTargetSlot(e.target.value as PhotoSlotKey)}
+                      className="w-full px-3 py-1.5 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:ring-2 focus:ring-cyan-500 text-gray-900 dark:text-white"
+                    >
+                      {PHOTO_SLOTS.map((slot) => (
+                        <option key={slot.key} value={slot.key}>{slot.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <label className="text-[11px] font-semibold text-gray-700 dark:text-gray-300 block">ERP Photo URL Pattern:</label>
                   <input
                     type="text"
                     value={erpPhotoUrlPattern}

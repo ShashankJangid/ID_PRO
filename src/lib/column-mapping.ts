@@ -135,11 +135,32 @@ const FIELD_RULES: FieldRule[] = [
     excludes: ['is valid', 'invalid', 'validation', 'status'],
   },
   {
+    field: 'fatherPhoto',
+    priority: 10,
+    exact: ['father photo', 'father photo url', 'father image', 'father pic', 'fathers photo', 'dad photo', 'papa photo', 'fatherphoto', 'father img'],
+    contains: ['father photo', 'fathers photo', 'father image', 'father pic', 'father img', 'dad photo', 'papa photo'],
+    excludes: ['status', 'verified', 'uploaded', 'name', 'phone', 'mobile', 'contact'],
+  },
+  {
+    field: 'motherPhoto',
+    priority: 10,
+    exact: ['mother photo', 'mother photo url', 'mother image', 'mother pic', 'mothers photo', 'mom photo', 'mama photo', 'motherphoto', 'mother img'],
+    contains: ['mother photo', 'mothers photo', 'mother image', 'mother pic', 'mother img', 'mom photo', 'mama photo'],
+    excludes: ['status', 'verified', 'uploaded', 'name', 'phone', 'mobile', 'contact'],
+  },
+  {
+    field: 'guardianPhoto',
+    priority: 10,
+    exact: ['guardian photo', 'guardian photo url', 'guardian image', 'guardian pic', 'guardianphoto', 'guardian img', 'parent photo'],
+    contains: ['guardian photo', 'guardian image', 'guardian pic', 'guardian img', 'parent photo'],
+    excludes: ['status', 'verified', 'uploaded', 'name', 'phone', 'mobile', 'contact'],
+  },
+  {
     field: 'photo',
     priority: 9,
     exact: ['photo', 'photo url', 'photourl', 'image', 'image url', 'img url', 'picture', 'pic', 'avatar', 'profile pic', 'profile photo', 'headshot', 'portrait', 'student photo', 'employee photo', 'emp photo', 'passport photo', 'dp'],
     contains: ['photo url', 'image url', 'img url', 'profile photo', 'profile pic', 'student photo', 'emp photo', 'employee photo', 'passport photo', 'photo', 'avatar', 'headshot', 'portrait'],
-    excludes: ['status', 'verified', 'uploaded', 'count', 'id type', 'id card', 'proof'],
+    excludes: ['status', 'verified', 'uploaded', 'count', 'id type', 'id card', 'proof', 'father', 'mother', 'guardian', 'parent', 'mom', 'dad'],
   },
   {
     field: 'code',
