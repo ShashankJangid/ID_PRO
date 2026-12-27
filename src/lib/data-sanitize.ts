@@ -36,6 +36,7 @@ const SENTINEL_DATES = new Set([
 ]);
 
 // Zero-width chars and non-printable control chars (preserving \n and \t)
+// eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200D\uFEFF]/g;
 
 /** Returns true if a scalar value represents empty / null / spreadsheet-error garbage. */
@@ -161,7 +162,7 @@ export function sanitizePhone(value: unknown): string {
   const cleaned = stripped
     .replace(/[^\d+\-()/\s]/g, ' ')
     .replace(/[ \t]+/g, ' ')
-    .replace(/^[,\s/\-]+|[,\s/\-]+$/g, '')
+    .replace(/^[,\s/-]+|[,\s/-]+$/g, '')
     .trim();
 
   if (!cleaned || !/\d/.test(cleaned)) return '';

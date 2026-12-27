@@ -90,11 +90,15 @@ const CardDesigner: React.FC = () => {
 
   const [showAdvisor, setShowAdvisor] = useState(false);
 
-  const elements = currentTemplate
-    ? designerSide === 'front'
-      ? currentTemplate.frontElements
-      : currentTemplate.backElements
-    : [];
+  const elements = useMemo(
+    () =>
+      currentTemplate
+        ? designerSide === 'front'
+          ? currentTemplate.frontElements
+          : currentTemplate.backElements
+        : [],
+    [currentTemplate, designerSide]
+  );
 
   const selectedElement = elements.find((el) => el.id === selectedElementId);
 
@@ -140,20 +144,23 @@ const CardDesigner: React.FC = () => {
   });
 
   // Pause heavy cross-record Advisor measurements while actively dragging/resizing
-  const advisorCacheRef = useRef<AdvisorIssue[]>([]);
+  // by keeping the last settled template snapshot in state (pure render, no ref reads).
+  const [settledTemplate, setSettledTemplate] = useState<CardTemplate | null>(currentTemplate);
+  if (!isDragging && settledTemplate !== currentTemplate) {
+    setSettledTemplate(currentTemplate);
+  }
   const advisorIssues = useMemo(() => {
-    if (!currentTemplate) return [];
-    if (isDragging) return advisorCacheRef.current;
-    const result = analyzeTemplateLayout(
-      elements,
-      currentTemplate.cardWidth,
-      currentTemplate.cardHeight,
+    if (!settledTemplate) return [];
+    const advisorElements =
+      designerSide === 'front' ? settledTemplate.frontElements : settledTemplate.backElements;
+    return analyzeTemplateLayout(
+      advisorElements,
+      settledTemplate.cardWidth,
+      settledTemplate.cardHeight,
       cardDataList,
       organization
     );
-    advisorCacheRef.current = result;
-    return result;
-  }, [currentTemplate, elements, cardDataList, organization, isDragging]);
+  }, [settledTemplate, designerSide, cardDataList, organization]);
 
   const handleToggleLock = useCallback(
     (id: string) => {
@@ -278,47 +285,53 @@ const CardDesigner: React.FC = () => {
     setSelectedElementId(newEl.id);
   };
 
-  const deleteElement = (id: string) => {
-    setCurrentTemplate((prev) => {
-      if (!prev) return null;
-      const newTemplate = { ...prev };
-      if (designerSide === 'front') {
-        newTemplate.frontElements = newTemplate.frontElements.filter((e) => e.id !== id);
-      } else {
-        newTemplate.backElements = newTemplate.backElements.filter((e) => e.id !== id);
-      }
-      return newTemplate;
-    });
-    setSelectedElementId(null);
-  };
+  const deleteElement = useCallback(
+    (id: string) => {
+      setCurrentTemplate((prev) => {
+        if (!prev) return null;
+        const newTemplate = { ...prev };
+        if (designerSide === 'front') {
+          newTemplate.frontElements = newTemplate.frontElements.filter((e) => e.id !== id);
+        } else {
+          newTemplate.backElements = newTemplate.backElements.filter((e) => e.id !== id);
+        }
+        return newTemplate;
+      });
+      setSelectedElementId(null);
+    },
+    [designerSide, setCurrentTemplate, setSelectedElementId]
+  );
 
-  const duplicateElement = (el: CardElement) => {
-    if (!currentTemplate) return;
-    const newId = createId('el');
-    const newEl: CardElement = {
-      ...el,
-      id: newId,
-      style: { ...el.style },
-      qrFields: el.qrFields ? [...el.qrFields] : undefined,
-      x: el.x + 20,
-      y: el.y + 20,
-    };
-    setCurrentTemplate((prev) => {
-      if (!prev) return null;
-      const newTemplate = { ...prev };
-      const existing = designerSide === 'front' ? prev.frontElements : prev.backElements;
-      const withZ = { ...newEl, zIndex: existing.length + 1 };
-      if (designerSide === 'front') {
-        newTemplate.frontElements = [...prev.frontElements, withZ];
-      } else {
-        newTemplate.backElements = [...prev.backElements, withZ];
-      }
-      return newTemplate;
-    });
-    setSelectedElementId(newId);
-  };
+  const duplicateElement = useCallback(
+    (el: CardElement) => {
+      if (!currentTemplate) return;
+      const newId = createId('el');
+      const newEl: CardElement = {
+        ...el,
+        id: newId,
+        style: { ...el.style },
+        qrFields: el.qrFields ? [...el.qrFields] : undefined,
+        x: el.x + 20,
+        y: el.y + 20,
+      };
+      setCurrentTemplate((prev) => {
+        if (!prev) return null;
+        const newTemplate = { ...prev };
+        const existing = designerSide === 'front' ? prev.frontElements : prev.backElements;
+        const withZ = { ...newEl, zIndex: existing.length + 1 };
+        if (designerSide === 'front') {
+          newTemplate.frontElements = [...prev.frontElements, withZ];
+        } else {
+          newTemplate.backElements = [...prev.backElements, withZ];
+        }
+        return newTemplate;
+      });
+      setSelectedElementId(newId);
+    },
+    [currentTemplate, designerSide, setCurrentTemplate, setSelectedElementId]
+  );
 
-  const handleSave = () => {
+  const handleSave = useCallback(() => {
     if (!currentTemplate || !activeTemplate) return;
 
     if (currentTemplate.isBuiltIn) {
@@ -340,7 +353,7 @@ const CardDesigner: React.FC = () => {
       reset(currentTemplate);
       showToast('Template updated!', 'success');
     }
-  };
+  }, [activeTemplate, addTemplate, currentTemplate, reset, showToast, updateTemplate]);
 
   const handleDownloadTemplate = (template: CardTemplate) => {
     try {
@@ -360,9 +373,10 @@ const CardDesigner: React.FC = () => {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
       showToast(`Template "${template.name}" exported successfully!`, 'success');
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error);
       console.error('Failed to download template:', error);
-      showToast(`Failed to export template: ${error.message || error}`, 'error');
+      showToast(`Failed to export template: ${msg}`, 'error');
     }
   };
 

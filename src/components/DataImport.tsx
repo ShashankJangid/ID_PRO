@@ -28,10 +28,11 @@ import {
   compressImageDataUrl,
   runWithConcurrency,
 } from '@/lib/network-utils';
-import { createId, parseSpreadsheetDate } from '@/lib/format-utils';
+import { createId, parseSpreadsheetDate, sanitizeJsonObject } from '@/lib/format-utils';
 import {
   sanitizeAddress,
   sanitizeFieldValue,
+  sanitizeCardRecord,
   sanitizeCardList,
   cleanText,
 } from '@/lib/data-sanitize';
@@ -112,7 +113,9 @@ export function parseCurl(curlString: string): { url: string; options: RequestIn
       continue;
     } else if ((tok === '-u' || tok === '--user') && i + 1 < tokens.length) {
       const creds = tokens[++i];
-      headers['Authorization'] = `Basic ${btoa(creds)}`;
+      const bytes = new TextEncoder().encode(creds);
+      const bin = Array.from(bytes, (b) => String.fromCharCode(b)).join('');
+      headers['Authorization'] = `Basic ${btoa(bin)}`;
     } else if (tok.startsWith('-') && i + 1 < tokens.length && !/^https?:\/\//i.test(tokens[i + 1]) && !tokens[i].includes('=')) {
       // Skip unknown flag taking a value only if it looks like a short/long option? Keep URL detection safe:
       continue;
@@ -143,18 +146,20 @@ function hasNestedObject(o: any): boolean {
 }
 
 // Try to parse string values that contain JSON structures
-function tryParseJSON(val: any): any {
+function tryParseJSON(val: unknown): unknown {
   if (typeof val !== 'string') return val;
   const trimmed = val.trim();
   if ((trimmed.startsWith('[') && trimmed.endsWith(']')) || (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
     try {
-      return JSON.parse(trimmed);
-    } catch (e) {
+      return sanitizeJsonObject(JSON.parse(trimmed));
+    } catch {
       return val;
     }
   }
   return val;
 }
+
+const UNSAFE_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 // Flatten nested object keys into a single-level object using dot-notation
 export function flattenObject(obj: any, prefix = ''): Record<string, any> {
@@ -165,9 +170,11 @@ export function flattenObject(obj: any, prefix = ''): Record<string, any> {
   }
 
   for (const key of Object.keys(obj)) {
+    if (UNSAFE_JSON_KEYS.has(key)) continue;
     let val = obj[key];
     val = tryParseJSON(val);
     const newKey = prefix ? `${prefix}.${key}` : key;
+    if (UNSAFE_JSON_KEYS.has(newKey)) continue;
     const lowerKey = key.toLowerCase();
 
     if (lowerKey.includes('address') && !hasNestedObject(val)) {
@@ -441,7 +448,7 @@ const DataImport: React.FC = () => {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
 
-      const json = await response.json();
+      const json = sanitizeJsonObject(await response.json());
 
       // Find the array of objects in the response
       const records = findDataArray(json);
@@ -596,7 +603,7 @@ const DataImport: React.FC = () => {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
 
-      const json = await response.json();
+      const json = sanitizeJsonObject(await response.json());
       const records = findDataArray(json);
       if (!records || records.length === 0) {
         throw new Error('Could not find any data array in the API response.');
@@ -724,7 +731,7 @@ const DataImport: React.FC = () => {
 
     const normalizeKey = (val: any): string => {
       if (val === undefined || val === null) return '';
-      let k = String(val).trim();
+      const k = String(val).trim();
       if (/^\d+(\.0+)?$/.test(k)) {
         const numVal = parseFloat(k);
         if (!isNaN(numVal)) {
@@ -934,7 +941,9 @@ const DataImport: React.FC = () => {
         return nextCard;
       });
 
-      useAppStore.getState().setColumnMappings(columnMappings);
+      if (columnMappings.length > 0) {
+        useAppStore.getState().setColumnMappings(columnMappings);
+      }
       setCardDataList(updatedList);
       setImportedData([]);
       setStep('upload');
@@ -969,7 +978,8 @@ const DataImport: React.FC = () => {
   const saveEdit = () => {
     if (editingIndex === null) return;
     const list = [...cardDataList];
-    list[editingIndex] = { ...list[editingIndex], ...editForm } as CardData;
+    const { record } = sanitizeCardRecord({ ...list[editingIndex], ...editForm } as CardData);
+    list[editingIndex] = record;
     setCardDataList(list);
     setEditingIndex(null);
     showToast('Record updated!', 'success');

@@ -16,6 +16,7 @@ export function createId(prefix = 'id'): string {
  */
 export function sanitizeFilename(raw: string | undefined, fallback = 'card'): string {
   const cleaned = String(raw || '')
+    // eslint-disable-next-line no-control-regex
     .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
     .replace(/\s+/g, '_')
     .replace(/_+/g, '_')

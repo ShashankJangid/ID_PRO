@@ -16,10 +16,13 @@ import type { CardData, CardElement, CardTemplate, Organization } from '@/types'
 import { getFieldValue } from '@/store';
 import { encodeCode128B } from './barcode';
 import {
+  CR80_LONG_MM,
+  CR80_SHORT_MM,
   computeObjectFitRect,
   dedupeEntryName,
   ensureFontsLoaded,
   hasComplexScript,
+  injectPngPhysDpi,
 } from './export-utils';
 import { parseLineHeightMultiplier, sanitizeFilename } from './format-utils';
 import { sanitizeFieldValue } from './data-sanitize';
@@ -656,8 +659,8 @@ export async function exportFastZip(
     quality,
     includeBack,
     outputKind,
-    pdfWidthMm = 54,
-    pdfHeightMm = 85.6,
+    pdfWidthMm = CR80_SHORT_MM,
+    pdfHeightMm = CR80_LONG_MM,
     onProgress,
   } = opts;
 
@@ -700,7 +703,9 @@ export async function exportFastZip(
           const { bytes, mime } = await renderFaceDirect(template, card, organization, side, scale, quality, cache);
           const ext = mime === 'image/jpeg' ? 'jpg' : 'png';
           const entryName = dedupeEntryName(`${safeCode}_${safeName}_${side}`, ext, usedNames);
-          files[entryName] = bytes;
+          files[entryName] = mime === 'image/png'
+            ? injectPngPhysDpi(bytes, pdfWidthMm, pdfHeightMm)
+            : bytes;
           completed++;
           onProgress?.(Math.round((completed / totalFaces) * 90), completed, totalFaces);
         }

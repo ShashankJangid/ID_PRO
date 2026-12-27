@@ -80,13 +80,14 @@ export function autoFitTemplate(template: CardTemplate): CardTemplate {
   const { w: dstW, h: dstH } = getStandardDimensions(template.cardWidth, template.cardHeight);
 
   if (template.cardWidth === dstW && template.cardHeight === dstH) {
-    return template; // already correct
+    return template.dpi ? template : { ...template, dpi: 300 }; // normalize missing DPI to 300
   }
 
   return {
     ...template,
     cardWidth: dstW,
     cardHeight: dstH,
+    dpi: template.dpi || 300,
     frontElements: rescaleElements(
       template.frontElements,
       template.cardWidth,

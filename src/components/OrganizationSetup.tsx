@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Building2, Plus, Trash2, Image, PenTool,
@@ -78,14 +78,16 @@ const OrganizationSetup: React.FC = () => {
   } = useImageCollection<OrgAsset>(organization.assets || [], 'asset');
 
   // Re-sync local form state when organization updates externally (Firestore sync, backup restore)
-  useEffect(() => {
+  const [prevOrg, setPrevOrg] = useState(organization);
+  if (prevOrg !== organization) {
+    setPrevOrg(organization);
     setLocalOrg({ ...organization });
     setCustomFields(organization.customFields || []);
     setQrFields(organization.defaultQRFields || ['name', 'role', 'code']);
     resetLogos(organization.logos || []);
     resetSignatures(organization.signatures || []);
     resetAssets(organization.assets || []);
-  }, [organization, resetLogos, resetSignatures, resetAssets]);
+  }
 
   const toggleSection = (key: string) =>
     setExpandedSections(prev => ({ ...prev, [key]: !prev[key] }));
@@ -199,10 +201,6 @@ const OrganizationSetup: React.FC = () => {
     showToast('Organization details saved successfully!', 'success');
   };
 
-  const SectionHeader = ({ id, title, icon }: { id: string; title: string; icon: React.ReactNode }) => (
-    <OrgSectionHeader id={id} title={title} icon={icon} expanded={Boolean(expandedSections[id])} onToggle={toggleSection} />
-  );
-
   return (
     <div className="p-8 max-w-4xl mx-auto relative z-10">
       <div className="flex items-center gap-3 mb-2">
@@ -216,7 +214,7 @@ const OrganizationSetup: React.FC = () => {
       <div className="space-y-4">
         {/* ── BASIC INFO ── */}
         <div className="glass-panel rounded-xl border-slate-200/50 dark:border-white/10 p-6 shadow-sm">
-          <SectionHeader id="basic" title="Basic Information" icon={<Building2 className="w-4 h-4" />} />
+          <OrgSectionHeader id="basic" title="Basic Information" icon={<Building2 className="w-4 h-4" />} expanded={Boolean(expandedSections.basic)} onToggle={toggleSection} />
           {expandedSections.basic && (
             <div className="grid grid-cols-2 gap-4 mt-4">
               {[
@@ -232,7 +230,7 @@ const OrganizationSetup: React.FC = () => {
                   <label className="block text-xs font-semibold text-gray-600 dark:text-slate-400 mb-1.5">{label}</label>
                   <input
                     type="text"
-                    value={(localOrg as any)[field] || ''}
+                    value={String((localOrg as unknown as Record<string, unknown>)[field] || '')}
                     onChange={(e) => handleChange(field, e.target.value)}
                     placeholder={placeholder}
                     maxLength={maxLength}
@@ -247,7 +245,7 @@ const OrganizationSetup: React.FC = () => {
         {/* ── LOGOS ── */}
         <div className="glass-panel rounded-xl border-slate-200/50 dark:border-white/10 p-6 shadow-sm">
           <div className="flex items-center justify-between">
-            <SectionHeader id="logos" title="Logos" icon={<Image className="w-4 h-4" />} />
+            <OrgSectionHeader id="logos" title="Logos" icon={<Image className="w-4 h-4" />} expanded={Boolean(expandedSections.logos)} onToggle={toggleSection} />
             <button
               onClick={addLogo}
               className="ml-4 flex items-center gap-1.5 px-3 py-1.5 glass-btn text-emerald-700 dark:text-emerald-400 rounded-lg text-xs font-semibold hover:scale-102 border-slate-200/60 dark:border-white/10"
@@ -274,7 +272,7 @@ const OrganizationSetup: React.FC = () => {
         {/* ── SIGNATURES ── */}
         <div className="glass-panel rounded-xl border-slate-200/50 dark:border-white/10 p-6 shadow-sm">
           <div className="flex items-center justify-between">
-            <SectionHeader id="signatures" title="Signatures" icon={<PenTool className="w-4 h-4" />} />
+            <OrgSectionHeader id="signatures" title="Signatures" icon={<PenTool className="w-4 h-4" />} expanded={Boolean(expandedSections.signatures)} onToggle={toggleSection} />
             <button
               onClick={addSignature}
               className="ml-4 flex items-center gap-1.5 px-3 py-1.5 glass-btn text-emerald-700 dark:text-emerald-400 rounded-lg text-xs font-semibold hover:scale-102 border-slate-200/60 dark:border-white/10"
@@ -301,7 +299,7 @@ const OrganizationSetup: React.FC = () => {
         {/* ── ASSETS ── */}
         <div className="glass-panel rounded-xl border-slate-200/50 dark:border-white/10 p-6 shadow-sm">
           <div className="flex items-center justify-between">
-            <SectionHeader id="assets" title="Assets" icon={<Layers className="w-4 h-4" />} />
+            <OrgSectionHeader id="assets" title="Assets" icon={<Layers className="w-4 h-4" />} expanded={Boolean(expandedSections.assets)} onToggle={toggleSection} />
             <button
               onClick={addAsset}
               className="ml-4 flex items-center gap-1.5 px-3 py-1.5 glass-btn text-emerald-700 dark:text-emerald-400 rounded-lg text-xs font-semibold hover:scale-102 border-slate-200/60 dark:border-white/10"
@@ -331,7 +329,7 @@ const OrganizationSetup: React.FC = () => {
 
         {/* ── QR CODE FIELDS ── */}
         <div className="glass-panel rounded-xl border-slate-200/50 dark:border-white/10 p-6 shadow-sm">
-          <SectionHeader id="qr" title="QR Code Fields" icon={<QrCode className="w-4 h-4" />} />
+          <OrgSectionHeader id="qr" title="QR Code Fields" icon={<QrCode className="w-4 h-4" />} expanded={Boolean(expandedSections.qr)} onToggle={toggleSection} />
           {expandedSections.qr && (
             <div className="mt-4">
               <p className="text-xs text-gray-500 dark:text-slate-400 mb-3">
@@ -357,7 +355,7 @@ const OrganizationSetup: React.FC = () => {
         {/* ── CUSTOM FIELDS ── */}
         <div className="glass-panel rounded-xl border-slate-200/50 dark:border-white/10 p-6 shadow-sm">
           <div className="flex items-center justify-between">
-            <SectionHeader id="custom" title="Custom Fields" icon={<Tag className="w-4 h-4" />} />
+            <OrgSectionHeader id="custom" title="Custom Fields" icon={<Tag className="w-4 h-4" />} expanded={Boolean(expandedSections.custom)} onToggle={toggleSection} />
             <button
               onClick={addCustomField}
               className="ml-4 flex items-center gap-1.5 px-3 py-1.5 glass-btn text-emerald-700 dark:text-emerald-400 rounded-lg text-xs font-semibold hover:scale-102 border-slate-200/60 dark:border-white/10"

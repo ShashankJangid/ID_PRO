@@ -26,6 +26,8 @@ import {
   EXPORT_GOOGLE_FONTS_HREF,
   ensureFontsLoaded,
   getBatchExportScale,
+  getCR80PdfDimensions,
+  injectPngPhysDpi,
   shouldRasterizeObjectFit,
   rasterizeObjectFitImage,
   applyLetterSpacingWorkaround,
@@ -278,19 +280,19 @@ const PreviewExport: React.FC = () => {
     });
   };
 
-  // Helper: Convert template pixels to mm for PDF export
-  const pixelsToMm = (pixels: number, dpi: number = 96) => {
-    return (pixels * 25.4) / dpi;
-  };
+  // Resolve exact CR80 / ISO/IEC 7810 ID-1 physical PDF dimensions in mm
+  // Landscape: 85.60 × 53.98 mm  |  Portrait: 53.98 × 85.60 mm
+  const getPdfDimensions = () => getCR80PdfDimensions(template?.cardWidth, template?.cardHeight);
 
-  // Get PDF dimensions from template (in mm)
-  const getPdfDimensions = () => {
-    if (!template) return { cardW: 54.0, cardH: 85.6 };
-    const dpi = template.dpi || 96;
-    return {
-      cardW: pixelsToMm(template.cardWidth, dpi),
-      cardH: pixelsToMm(template.cardHeight, dpi),
-    };
+  // Convert a rendered canvas to a PNG Object URL with embedded CR80 pHYs DPI metadata
+  const canvasToCR80PngBlob = async (canvas: HTMLCanvasElement): Promise<Blob> => {
+    const { cardW, cardH } = getPdfDimensions();
+    const rawBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png');
+    });
+    const pngBytes = new Uint8Array(await rawBlob.arrayBuffer());
+    const tagged = injectPngPhysDpi(pngBytes, cardW, cardH);
+    return new Blob([tagged as Uint8Array<ArrayBuffer>], { type: 'image/png' });
   };
 
   // ─── Capture card to canvas ───
@@ -388,7 +390,9 @@ const PreviewExport: React.FC = () => {
         document.fonts.forEach((font) => {
           try {
             iframeDoc.fonts.add(font);
-          } catch (_) {}
+          } catch {
+            // Browser may reject duplicate or system-managed FontFace entries
+          }
         });
       }
 
@@ -622,21 +626,27 @@ const PreviewExport: React.FC = () => {
         }
 
         const safeCode = sanitizeFilename(activeCard.code, 'id_card');
+        const frontBlob = await canvasToCR80PngBlob(frontCanvas);
+        const frontUrl = URL.createObjectURL(frontBlob);
         const link = document.createElement('a');
         link.download = `${safeCode}_front.png`;
-        link.href = frontCanvas.toDataURL('image/png');
+        link.href = frontUrl;
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(frontUrl), 10_000);
 
         if (hasBackSide && backCanvas) {
           await new Promise((r) => setTimeout(r, 500));
+          const backBlob = await canvasToCR80PngBlob(backCanvas);
+          const backUrl = URL.createObjectURL(backBlob);
           const link2 = document.createElement('a');
           link2.download = `${safeCode}_back.png`;
-          link2.href = backCanvas!.toDataURL('image/png');
+          link2.href = backUrl;
           document.body.appendChild(link2);
           link2.click();
           document.body.removeChild(link2);
+          setTimeout(() => URL.revokeObjectURL(backUrl), 10_000);
         }
       } else if (format === 'print') {
         const frontCanvas = await captureCard(activeCard, 'front');
@@ -666,7 +676,7 @@ const PreviewExport: React.FC = () => {
         printFrame.src = url;
         printFrame.onload = () => {
           setTimeout(() => {
-            try { printFrame.contentWindow?.print(); } catch (_) { window.open(url, '_blank'); }
+            try { printFrame.contentWindow?.print(); } catch { window.open(url, '_blank', 'noopener,noreferrer'); }
             setTimeout(() => { printFrame.parentNode?.removeChild(printFrame); URL.revokeObjectURL(url); }, 60000);
           }, 500);
         };
@@ -751,7 +761,7 @@ const PreviewExport: React.FC = () => {
             printFrame.src = url;
             printFrame.onload = () => {
               setTimeout(() => {
-                try { printFrame.contentWindow?.print(); } catch { window.open(url, '_blank'); }
+                try { printFrame.contentWindow?.print(); } catch { window.open(url, '_blank', 'noopener,noreferrer'); }
                 setTimeout(() => { printFrame.parentNode?.removeChild(printFrame); URL.revokeObjectURL(url); }, 60000);
               }, 500);
             };
@@ -885,16 +895,19 @@ const PreviewExport: React.FC = () => {
           pdf.save('all_id_cards.pdf');
         }
       } else if (format === 'png') {
-        // PNG export
+        // PNG export (fallback path) with embedded CR80 pHYs DPI metadata
         for (let i = 0; i < taskResults.length; i++) {
           const { canvas, side, cardIndex } = taskResults[i];
           const card = cardsToExport[cardIndex];
+          const blob = await canvasToCR80PngBlob(canvas);
+          const url = URL.createObjectURL(blob);
           const link = document.createElement('a');
           link.download = `${sanitizeFilename(card.code, 'card')}_${cardIndex + 1}_${side}.png`;
-          link.href = canvas.toDataURL('image/png');
+          link.href = url;
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
+          setTimeout(() => URL.revokeObjectURL(url), 10_000);
           // Delay to prevent browser throttling/skipping downloads
           await new Promise((r) => setTimeout(r, 150));
         }
@@ -934,7 +947,7 @@ const PreviewExport: React.FC = () => {
         printFrame.src = url;
         printFrame.onload = () => {
           setTimeout(() => {
-            try { printFrame.contentWindow?.print(); } catch (_) { window.open(url, '_blank'); }
+            try { printFrame.contentWindow?.print(); } catch { window.open(url, '_blank', 'noopener,noreferrer'); }
             setTimeout(() => { printFrame.parentNode?.removeChild(printFrame); URL.revokeObjectURL(url); }, 60000);
           }, 500);
         };
@@ -1221,7 +1234,7 @@ const PreviewExport: React.FC = () => {
 
         <div className="space-y-2 mb-6">
           {[
-            { id: 'pdf' as ExportFormat, icon: FileText, label: 'PDF', desc: 'Standard card size (54 x 85.6 mm)' },
+            { id: 'pdf' as ExportFormat, icon: FileText, label: 'PDF', desc: 'CR80 / ISO/IEC 7810 ID-1 (85.60 × 53.98 mm)' },
             { id: 'png' as ExportFormat, icon: FileImage, label: 'PNG Images', desc: 'High resolution images' },
             { id: 'print' as ExportFormat, icon: Printer, label: 'Print', desc: 'Open print dialog' },
           ].map(({ id, icon: Icon, label, desc }) => (

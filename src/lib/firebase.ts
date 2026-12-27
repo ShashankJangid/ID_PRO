@@ -55,14 +55,22 @@ if (typeof window !== 'undefined') {
   isAnalyticsSupported().then((supported) => {
     if (supported) {
       analyticsInstance = getAnalytics(app);
-      try { getPerformance(app); } catch (e) {}
+      try {
+        getPerformance(app);
+      } catch {
+        // Performance monitoring is optional (e.g., restricted environments)
+      }
     }
   }).catch(() => {});
 }
 
-export const trackAnalyticsEvent = (eventName: string, eventParams?: Record<string, any>) => {
+export const trackAnalyticsEvent = (eventName: string, eventParams?: Record<string, unknown>) => {
   if (analyticsInstance) {
-    try { logEvent(analyticsInstance, eventName, eventParams); } catch (e) {}
+    try {
+      logEvent(analyticsInstance, eventName, eventParams);
+    } catch {
+      // Analytics failures should never interrupt app flows
+    }
   }
 };
 
@@ -81,7 +89,7 @@ export const getRemoteConfigValue = (key: string): string => {
   if (!remoteConfig) return '';
   try {
     return getValue(remoteConfig, key).asString();
-  } catch (e) {
+  } catch {
     return '';
   }
 };

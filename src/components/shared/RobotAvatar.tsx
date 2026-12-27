@@ -33,8 +33,10 @@ export const RobotAvatar: React.FC<RobotAvatarProps> = ({
   // Prop refs so the RAF loop can read them without stale closure
   const isPasswordFocusedRef = useRef(isPasswordFocused);
   const isSuccessRef = useRef(isSuccess);
-  isPasswordFocusedRef.current = isPasswordFocused;
-  isSuccessRef.current = isSuccess;
+  useEffect(() => {
+    isPasswordFocusedRef.current = isPasswordFocused;
+    isSuccessRef.current = isSuccess;
+  }, [isPasswordFocused, isSuccess]);
 
   const getSpeechText = () => {
     if (isSuccess) return "Enjoy Card Gen! 🎉";

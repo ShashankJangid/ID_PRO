@@ -25,6 +25,8 @@ import {
 import { builtInTemplates } from '../src/templates/built-in.ts';
 import {
   EXPORT_GOOGLE_FONTS_HREF,
+  CR80_LONG_MM,
+  CR80_SHORT_MM,
   computeObjectFitRect,
   shouldRasterizeObjectFit,
   normalizePrimaryFontFamily,
@@ -32,6 +34,8 @@ import {
   hasComplexScript,
   dedupeEntryName,
   getBatchExportScale,
+  getCR80PdfDimensions,
+  injectPngPhysDpi,
 } from '../src/lib/export-utils.ts';
 import {
   CARD_DOC_ALLOWED_KEYS,
@@ -928,4 +932,72 @@ test('Phase 2 rules and Firebase config stay strictly aligned with cloud-cards a
   assert.strictEqual(firebaseJson.firestore.rules, 'firestore.rules');
   assert.strictEqual(firebaseJson.storage.rules, 'storage.rules');
   assert.strictEqual(firebaserc.projects.default, 'id-card-login');
+});
+
+test('CR80 / ISO/IEC 7810 ID-1 dimensions and PNG pHYs DPI metadata match 85.60 x 53.98 mm exactly', () => {
+  assert.deepStrictEqual(getCR80PdfDimensions(1010, 638), {
+    cardW: CR80_LONG_MM,
+    cardH: CR80_SHORT_MM,
+    orientation: 'landscape',
+  });
+  assert.deepStrictEqual(getCR80PdfDimensions(638, 1010), {
+    cardW: CR80_SHORT_MM,
+    cardH: CR80_LONG_MM,
+    orientation: 'portrait',
+  });
+  // Missing dimensions safely default to portrait CR80 instead of 96 DPI blowup
+  assert.deepStrictEqual(getCR80PdfDimensions(undefined, undefined), {
+    cardW: 53.98,
+    cardH: 85.6,
+    orientation: 'portrait',
+  });
+
+  // autoFitTemplate fills missing dpi with 300
+  const noDpi = autoFitTemplate({
+    id: 't1',
+    name: 'No DPI',
+    description: '',
+    category: 'custom',
+    cardWidth: 638,
+    cardHeight: 1010,
+    frontElements: [],
+    backElements: [],
+  });
+  assert.strictEqual(noDpi.dpi, 300);
+
+  // Build minimal valid PNG (1276 x 2020 px = 2x portrait card)
+  const png = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, // signature
+    0x00, 0x00, 0x00, 0x0d, // IHDR length = 13
+    0x49, 0x48, 0x44, 0x52, // "IHDR"
+    0x00, 0x00, 0x04, 0xfc, // width = 1276
+    0x00, 0x00, 0x07, 0xe4, // height = 2020
+    8, 6, 0, 0, 0, // bit depth/color/etc
+    0, 0, 0, 0, // dummy IHDR CRC
+    0x00, 0x00, 0x00, 0x00, // IDAT len = 0
+    0x49, 0x44, 0x41, 0x54, // "IDAT"
+    0, 0, 0, 0, // dummy IDAT CRC
+  ]);
+
+  const tagged = injectPngPhysDpi(png, CR80_SHORT_MM, CR80_LONG_MM);
+  assert.strictEqual(tagged.length, png.length + 21);
+  const view = new DataView(tagged.buffer);
+  assert.strictEqual(view.getUint32(33, false), 9); // pHYs len
+  assert.strictEqual(String.fromCharCode(tagged[37], tagged[38], tagged[39], tagged[40]), 'pHYs');
+  const ppmX = view.getUint32(41, false);
+  const ppmY = view.getUint32(45, false);
+  assert.strictEqual(tagged[49], 1); // unit = meter
+  assert.ok(Math.abs((1276 / ppmX) * 1000 - CR80_SHORT_MM) < 0.01);
+  assert.ok(Math.abs((2020 / ppmY) * 1000 - CR80_LONG_MM) < 0.01);
+
+  // Re-injecting with landscape replaces existing pHYs instead of duplicating
+  const retagged = injectPngPhysDpi(tagged, CR80_LONG_MM, CR80_SHORT_MM);
+  assert.strictEqual(retagged.length, tagged.length);
+  const rView = new DataView(retagged.buffer);
+  const rPpmX = rView.getUint32(41, false);
+  assert.ok(Math.abs((1276 / rPpmX) * 1000 - CR80_LONG_MM) < 0.01);
+
+  // Non-PNG bytes pass through untouched
+  const junk = new Uint8Array([1, 2, 3]);
+  assert.strictEqual(injectPngPhysDpi(junk, 85.6, 53.98), junk);
 });

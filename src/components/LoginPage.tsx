@@ -162,13 +162,6 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  // Clear messages on mode switch
-  useEffect(() => {
-    setError('');
-    setSuccess('');
-    setResetSent(false);
-  }, [isPhoneMode, emailMode]);
-
   const isLoading = emailLoading || socialLoading !== null || phoneLoading;
 
   const loginTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -628,7 +621,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
                     <button
                       type="button"
                       key={m}
-                      onClick={() => { setEmailMode(m); setError(''); setSuccess(''); }}
+                      onClick={() => { setEmailMode(m); setError(''); setSuccess(''); setResetSent(false); }}
                       className="flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all"
                       style={emailMode === m
                         ? {
@@ -736,7 +729,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
                   <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-1">
                     <button
                       type="button"
-                      onClick={() => setEmailMode('reset')}
+                      onClick={() => { setEmailMode('reset'); setError(''); setSuccess(''); setResetSent(false); }}
                       className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 hover:underline font-medium transition-colors"
                     >
                       Forgot password?
@@ -748,7 +741,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
                 {emailMode === 'reset' && (
                   <button
                     type="button"
-                    onClick={() => { setEmailMode('signin'); setResetSent(false); }}
+                    onClick={() => { setEmailMode('signin'); setError(''); setSuccess(''); setResetSent(false); }}
                     className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
                   >
                     <ArrowLeft className="w-3 h-3" /> Back to Sign In
@@ -793,7 +786,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
             <div className="text-center mt-5 pt-3 border-t border-slate-200/50 dark:border-white/5">
               <button
                 type="button"
-                onClick={() => { setIsPhoneMode(!isPhoneMode); setError(''); setSuccess(''); }}
+                onClick={() => { setIsPhoneMode(!isPhoneMode); setError(''); setSuccess(''); setResetSent(false); }}
                 className="text-xs text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 hover:underline font-semibold transition-colors"
               >
                 {isPhoneMode ? 'Sign In with Email & Password' : 'Sign In with Phone Number'}

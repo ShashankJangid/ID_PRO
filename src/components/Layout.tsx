@@ -52,12 +52,6 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut, isSigningOut
     return localStorage.getItem(gradientAccentKey) || 'linear-gradient(135deg, #10b981, #14b8a6)';
   });
 
-  useEffect(() => {
-    setAvatarFailed(false);
-    setColorType((localStorage.getItem(accentTypeKey) as 'solid' | 'gradient') || 'solid');
-    setGradientAccent(localStorage.getItem(gradientAccentKey) || 'linear-gradient(135deg, #10b981, #14b8a6)');
-  }, [accentTypeKey, gradientAccentKey]);
-
   const toggleColorType = (type: 'solid' | 'gradient') => {
     setColorType(type);
     localStorage.setItem(accentTypeKey, type);
@@ -159,7 +153,7 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onSignOut, isSigningOut
 
   const toggleTheme = (isDark: boolean) => {
     if (isDark === darkMode) return;
-    const docT = document as any;
+    const docT = document as Document & { startViewTransition?: (cb: () => void) => void };
     if (!docT.startViewTransition) { setDarkMode(isDark); return; }
     docT.startViewTransition(() => setDarkMode(isDark));
   };

@@ -1,11 +1,11 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef } from 'react';
 import CardRenderer from '../CardRenderer';
-import type { CardElement, CardTemplate, Organization } from '@/types';
+import type { CardData, CardElement, CardTemplate, Organization } from '@/types';
 import { parseLineHeightMultiplier } from '@/lib/format-utils';
 
 interface DesignerCanvasProps {
   currentTemplate: CardTemplate;
-  demoCard: any;
+  demoCard: CardData;
   organization: Organization;
   designerSide: 'front' | 'back';
   zoom: number;
@@ -42,22 +42,13 @@ const DesignerCanvas: React.FC<DesignerCanvasProps> = ({
 }) => {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
 
-  // Sync cardRef to the actual card DOM element
-  const innerCardRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (cardRef && 'current' in cardRef) {
-      (cardRef as any).current = innerCardRef.current;
-    }
-  }, [cardRef]);
-
   return (
     <div
       id="designer-canvas"
       className={`flex-1 overflow-auto flex items-start justify-center p-8 select-none ${isDragging ? 'cursor-grabbing' : ''}`}
       style={{ scrollbarGutter: 'stable both-edges' }}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget || e.target === innerCardRef.current) {
+        if (e.target === e.currentTarget || e.target === cardRef.current) {
           onDeselect?.();
         }
       }}
@@ -74,7 +65,7 @@ const DesignerCanvas: React.FC<DesignerCanvasProps> = ({
       >
         {/* Card preview - exact same rendering as export */}
         <div
-          ref={innerCardRef}
+          ref={cardRef}
           style={{
             transform: `scale(${zoom})`,
             transformOrigin: 'top left',

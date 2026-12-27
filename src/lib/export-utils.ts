@@ -247,7 +247,6 @@ export function applyLetterSpacingWorkaround(
   rootEl: HTMLElement,
   clonedDoc: Document
 ): void {
-  const COMPLEX_SCRIPT_RE = /[\u0590-\u07FF\u0900-\u109F\u1780-\u18AF\uFB50-\uFDFF\uFE70-\uFEFF]/;
   const win = clonedDoc.defaultView;
   const textEls = rootEl.querySelectorAll('[data-element-type="text"]');
 
@@ -260,7 +259,7 @@ export function applyLetterSpacingWorkaround(
     // Only transform plain single-text-node elements so child markup is never clobbered.
     if (el.childNodes.length !== 1 || el.childNodes[0].nodeType !== 3) return;
     const text = el.childNodes[0].textContent || '';
-    if (!text || COMPLEX_SCRIPT_RE.test(text)) return;
+    if (!text || hasComplexScript(text)) return;
 
     // Respect CSS text-transform before splitting graphemes; skip `capitalize` so per-letter spans aren't all uppercased
     const transform = el.style.textTransform || (win ? win.getComputedStyle(el).textTransform : 'none');
@@ -272,9 +271,17 @@ export function applyLetterSpacingWorkaround(
           ? text.toLowerCase()
           : text;
 
+    type IntlSegmenterCtor = new (
+      locales?: string | string[],
+      options?: { granularity: 'grapheme' }
+    ) => { segment: (input: string) => Iterable<{ segment: string }> };
+    const SegmenterCtor =
+      typeof Intl !== 'undefined'
+        ? (Intl as typeof Intl & { Segmenter?: IntlSegmenterCtor }).Segmenter
+        : undefined;
     const segmenter =
-      typeof Intl !== 'undefined' && typeof (Intl as any).Segmenter === 'function'
-        ? new (Intl as any).Segmenter(undefined, { granularity: 'grapheme' })
+      typeof SegmenterCtor === 'function'
+        ? new SegmenterCtor(undefined, { granularity: 'grapheme' })
         : null;
 
     const lines = finalText.split('\n');
@@ -330,6 +337,7 @@ export function applyLetterSpacingWorkaround(
 }
 
 const COMPLEX_SCRIPT_TEXT_RE =
+  // eslint-disable-next-line no-misleading-character-class
   /[\u0590-\u07FF\u0900-\u109F\u1780-\u18AF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
 /** True when text contains RTL or Indic combining scripts whose ligatures must not be split. */
@@ -377,4 +385,129 @@ export function getBatchExportScale(
     return 2;
   }
   return preferred;
+}
+
+/** Exact CR80 / ISO/IEC 7810 ID-1 physical card dimensions in millimetres. */
+export const CR80_LONG_MM = 85.6;
+export const CR80_SHORT_MM = 53.98;
+
+/**
+ * Resolve exact CR80 / ISO/IEC 7810 ID-1 PDF dimensions in mm from template orientation:
+ * - Landscape (`cardWidth > cardHeight`): `85.60 × 53.98 mm`
+ * - Portrait (`cardHeight >= cardWidth`): `53.98 × 85.60 mm`
+ * Never falls back to 96 DPI (which inflated templates without `dpi` to 168.8 × 267.2 mm).
+ */
+export function getCR80PdfDimensions(
+  cardWidth?: number,
+  cardHeight?: number
+): { cardW: number; cardH: number; orientation: 'landscape' | 'portrait' } {
+  const isLandscape = Number(cardWidth) > Number(cardHeight);
+  return isLandscape
+    ? { cardW: CR80_LONG_MM, cardH: CR80_SHORT_MM, orientation: 'landscape' }
+    : { cardW: CR80_SHORT_MM, cardH: CR80_LONG_MM, orientation: 'portrait' };
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array, start: number, length: number): number {
+  let c = 0xffffffff;
+  for (let i = start; i < start + length; i++) {
+    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Embed a standard PNG `pHYs` chunk so Photoshop, Word, Illustrator, and card printers
+ * read the exported PNG at the exact physical CR80 size (`widthMm × heightMm`).
+ * Safe no-op if bytes are not a valid PNG.
+ */
+export function injectPngPhysDpi(
+  pngBytes: Uint8Array,
+  widthMm: number,
+  heightMm: number
+): Uint8Array {
+  if (
+    pngBytes.length < 33 ||
+    pngBytes[0] !== 0x89 ||
+    pngBytes[1] !== 0x50 ||
+    pngBytes[2] !== 0x4e ||
+    pngBytes[3] !== 0x47 ||
+    pngBytes[4] !== 0x0d ||
+    pngBytes[5] !== 0x0a ||
+    pngBytes[6] !== 0x1a ||
+    pngBytes[7] !== 0x0a ||
+    widthMm <= 0 ||
+    heightMm <= 0
+  ) {
+    return pngBytes;
+  }
+
+  const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+  const ihdrLen = view.getUint32(8, false);
+  const insertOffset = 8 + 4 + 4 + ihdrLen + 4; // right after IHDR chunk
+  if (ihdrLen < 8 || insertOffset > pngBytes.length) return pngBytes;
+
+  const widthPx = view.getUint32(16, false);
+  const heightPx = view.getUint32(20, false);
+  if (widthPx === 0 || heightPx === 0) return pngBytes;
+
+  const ppmX = Math.max(1, Math.round(widthPx / (widthMm / 1000)));
+  const ppmY = Math.max(1, Math.round(heightPx / (heightMm / 1000)));
+
+  // Build 21-byte pHYs chunk: 4 len + 4 type + 9 data + 4 CRC
+  const chunk = new Uint8Array(21);
+  const cView = new DataView(chunk.buffer);
+  cView.setUint32(0, 9, false);
+  chunk[4] = 0x70; // 'p'
+  chunk[5] = 0x48; // 'H'
+  chunk[6] = 0x59; // 'Y'
+  chunk[7] = 0x73; // 's'
+  cView.setUint32(8, ppmX, false);
+  cView.setUint32(12, ppmY, false);
+  chunk[16] = 1; // unit specifier: meter
+  cView.setUint32(17, crc32(chunk, 4, 13), false);
+
+  // If a pHYs chunk already exists immediately before IDAT, replace it instead of duplicating
+  let skipStart = -1;
+  let skipEnd = -1;
+  let pos = insertOffset;
+  while (pos + 12 <= pngBytes.length) {
+    const len = view.getUint32(pos, false);
+    const t0 = pngBytes[pos + 4];
+    const t1 = pngBytes[pos + 5];
+    const t2 = pngBytes[pos + 6];
+    const t3 = pngBytes[pos + 7];
+    if (t0 === 0x49 && t1 === 0x44 && t2 === 0x41 && t3 === 0x54) break; // IDAT
+    if (t0 === 0x70 && t1 === 0x48 && t2 === 0x59 && t3 === 0x73) {
+      skipStart = pos;
+      skipEnd = pos + 12 + len;
+      break;
+    }
+    pos += 12 + len;
+  }
+
+  if (skipStart >= 0 && skipEnd <= pngBytes.length) {
+    const out = new Uint8Array(pngBytes.length - (skipEnd - skipStart) + chunk.length);
+    out.set(pngBytes.subarray(0, skipStart), 0);
+    out.set(chunk, skipStart);
+    out.set(pngBytes.subarray(skipEnd), skipStart + chunk.length);
+    return out;
+  }
+
+  const out = new Uint8Array(pngBytes.length + chunk.length);
+  out.set(pngBytes.subarray(0, insertOffset), 0);
+  out.set(chunk, insertOffset);
+  out.set(pngBytes.subarray(insertOffset), insertOffset + chunk.length);
+  return out;
 }

@@ -286,7 +286,7 @@ function App() {
 
   return (
     <>
-      <Layout user={user} onSignOut={handleSignOut} isSigningOut={isSigningOut}>
+      <Layout key={user.uid} user={user} onSignOut={handleSignOut} isSigningOut={isSigningOut}>
         <ErrorBoundary>
           <Suspense fallback={<LoadingFallback />}>
             <div key={activeTab} className="w-full h-full tab-content-enter">
