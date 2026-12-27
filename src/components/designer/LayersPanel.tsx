@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Type, Image, Shapes, QrCode, Layers, ChevronUp, ChevronDown, Trash2, ChevronLeft, ChevronRight, GripVertical } from 'lucide-react';
+import { Type, Image, Shapes, QrCode, Layers, ChevronUp, ChevronDown, Trash2, ChevronLeft, ChevronRight, GripVertical, Lock, Unlock } from 'lucide-react';
 import type { CardElement } from '@/types';
 
 interface LayersPanelProps {
@@ -9,6 +9,7 @@ interface LayersPanelProps {
   onMoveElement: (id: string, direction: 'up' | 'down') => void;
   onDeleteElement: (id: string) => void;
   onReorderElements: (elements: CardElement[]) => void;
+  onToggleLock?: (id: string) => void;
 }
 
 export const LayersPanel: React.FC<LayersPanelProps> = ({
@@ -18,6 +19,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
   onMoveElement,
   onDeleteElement,
   onReorderElements,
+  onToggleLock,
 }) => {
   const [isCollapsed, setIsCollapsed] = useState(true);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
@@ -147,8 +149,25 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Layer Ordering and Delete Controls */}
-                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                {/* Layer Ordering, Lock, and Delete Controls */}
+                <div className={`flex items-center gap-0.5 transition-opacity ${el.locked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
+                  {onToggleLock && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleLock(el.id);
+                      }}
+                      className={`p-1 rounded transition-colors ${
+                        el.locked
+                          ? 'text-amber-500 bg-amber-500/10 hover:bg-amber-500/20'
+                          : 'text-gray-400 hover:bg-gray-500/15 hover:text-gray-700 dark:hover:text-white'
+                      }`}
+                      title={el.locked ? 'Unlock Layer' : 'Lock Layer'}
+                    >
+                      {el.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                    </button>
+                  )}
                   <button
                     onClick={(e) => {
                       e.stopPropagation();

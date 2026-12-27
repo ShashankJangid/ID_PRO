@@ -29,7 +29,35 @@ import {
   shouldRasterizeObjectFit,
   normalizePrimaryFontFamily,
   extractTemplateFonts,
+  hasComplexScript,
+  dedupeEntryName,
+  getBatchExportScale,
 } from '../src/lib/export-utils.ts';
+import {
+  CARD_DOC_ALLOWED_KEYS,
+  CARD_STRING_LIMITS,
+  FIRESTORE_BATCH_LIMIT,
+  MAX_CARD_IMAGE_CHARS,
+  isValidFirestoreDocId,
+  sanitizeDocId,
+  ensureCardIds,
+  isValidCardImageForFirestore,
+  buildCardDocPayload,
+  computeCardDiff,
+  chunkItems,
+  isCloudUnavailableError,
+  mergeRemoteAndLocalCards,
+  syncCardsWithDeps,
+} from '../src/lib/cloud-cards.ts';
+import {
+  sanitizeAssetFileName,
+  isInlineImageDataUrl,
+  isRemoteHttpUrl,
+  getImageExtensionFromDataUrl,
+  localDataUrlAdapter,
+  firebaseStorageAdapter,
+  uploadCardPhotoSlots,
+} from '../src/lib/storage-adapter.ts';
 import fs from 'node:fs';
 import {
   normalizeHeader,
@@ -55,6 +83,13 @@ import {
   analyzeTemplateLayout,
   applyAllAdvisorElementPatches,
 } from '../src/lib/layout-advisor.ts';
+import {
+  DRAG_THRESHOLD_PX,
+  hasExceededDragThreshold,
+  findBestSnap,
+  computeDragPosition,
+  computeResizeBox,
+} from '../src/lib/drag-math.ts';
 
 test('All built-in templates (50+) specify dpi: 300, unique IDs, loaded fonts, valid local assets, and CR80 size', () => {
   assert.ok(builtInTemplates.length >= 50, `expected 50+ built-in templates, got ${builtInTemplates.length}`);
@@ -573,4 +608,324 @@ test('layout-advisor detects dirty data, shadowed static text, near-aligned labe
   const fixedRight = fixed.find((e) => e.id === 'sig_right_lbl');
   assert.strictEqual(fixedAddr.staticText, undefined);
   assert.strictEqual(fixedLeft.y, fixedRight.y);
+});
+
+test('drag-math enforces click-vs-drag threshold, closest-target snap, Alt bypass, and clamping', () => {
+  // Click wiggle under threshold must NOT initiate drag
+  assert.strictEqual(hasExceededDragThreshold(100, 100, 102, 103, DRAG_THRESHOLD_PX), false);
+  // Intentional drag >= 5px initiates drag
+  assert.strictEqual(hasExceededDragThreshold(100, 100, 105, 100, DRAG_THRESHOLD_PX), true);
+  assert.strictEqual(hasExceededDragThreshold(100, 100, 103, 104, DRAG_THRESHOLD_PX), true);
+
+  // Closest-target snap picks distance=1 over earlier distance=3
+  const snap = findBestSnap(100, [
+    { val: 103, guide: 103 },
+    { val: 101, guide: 101 },
+    { val: 96, guide: 96 },
+  ], 4);
+  assert.deepStrictEqual(snap, { val: 101, guide: 101 });
+  assert.strictEqual(findBestSnap(100, [{ val: 106, guide: 106 }], 4), null);
+
+  // Delta-based drag + Alt bypass + bounds clamping
+  const siblings = [
+    { id: 'a', type: 'text', label: 'A', x: 50, y: 50, width: 100, height: 30, style: {} },
+    { id: 'b', type: 'shape', label: 'B', x: 100, y: 120, width: 100, height: 30, style: {} },
+    { id: 'c', type: 'shape', label: 'C', x: 103, y: 120, width: 100, height: 30, style: {} },
+  ];
+  const snapped = computeDragPosition(
+    { x: 50, y: 50, width: 100, height: 30 },
+    { x: 0, y: 0 },
+    { x: 51, y: 0 },
+    1,
+    638,
+    1010,
+    'a',
+    siblings,
+    false
+  );
+  // Moving +51 => x=101; closer to x=100 (dist 1) than x=103 (dist 2)!
+  assert.strictEqual(snapped.x, 100);
+
+  const freeMove = computeDragPosition(
+    { x: 50, y: 50, width: 100, height: 30 },
+    { x: 0, y: 0 },
+    { x: 51, y: 0 },
+    1,
+    638,
+    1010,
+    'a',
+    siblings,
+    true
+  );
+  assert.strictEqual(freeMove.x, 101);
+  assert.strictEqual(freeMove.guides.length, 0);
+
+  // Clamps cleanly inside card bounds
+  const clamped = computeDragPosition(
+    { x: 500, y: 950, width: 100, height: 30 },
+    { x: 0, y: 0 },
+    { x: 500, y: 500 },
+    1,
+    638,
+    1010,
+    'a',
+    siblings,
+    true
+  );
+  assert.strictEqual(clamped.x, 538);
+  assert.strictEqual(clamped.y, 980);
+
+  // Resize enforces minimum size and snaps cleanly
+  const resized = computeResizeBox(
+    'right',
+    { x: 50, y: 50, width: 100, height: 30 },
+    { x: 0, y: 0 },
+    { x: -200, y: 0 },
+    1,
+    638,
+    1010,
+    'a',
+    siblings,
+    true
+  );
+  assert.strictEqual(resized.box.width, 15);
+});
+
+test('export-utils: hasComplexScript, dedupeEntryName, and getBatchExportScale protect bulk exports', () => {
+  assert.strictEqual(hasComplexScript('Hello World 123'), false);
+  assert.strictEqual(hasComplexScript('DEVANSH GROVER'), false);
+  assert.strictEqual(hasComplexScript('नमस्ते भारत'), true);
+  assert.strictEqual(hasComplexScript('مرحبا'), true);
+  assert.strictEqual(hasComplexScript('שלום'), true);
+
+  const used = new Set();
+  assert.strictEqual(dedupeEntryName('EMP01_Rahul', 'pdf', used), 'EMP01_Rahul.pdf');
+  assert.strictEqual(dedupeEntryName('EMP01_Rahul', 'pdf', used), 'EMP01_Rahul_2.pdf');
+  assert.strictEqual(dedupeEntryName('emp01_rahul', 'PDF', used), 'emp01_rahul_3.pdf');
+  assert.strictEqual(dedupeEntryName('   ', 'png', used), 'card.png');
+
+  assert.strictEqual(getBatchExportScale('compressed', 600, 'pdf'), 2);
+  assert.strictEqual(getBatchExportScale('original', 100, 'pdf'), 3);
+  assert.strictEqual(getBatchExportScale('original', 1000, 'pdf'), 2);
+  assert.strictEqual(getBatchExportScale('original', 50, 'png'), 3);
+  assert.strictEqual(getBatchExportScale('original', 200, 'png'), 2);
+  assert.strictEqual(getBatchExportScale('original', 600, 'png'), 2);
+});
+
+test('cloud-cards: doc IDs, allow-list payloads, photo guards, diffs, chunking, and merge logic', () => {
+  assert.strictEqual(isValidFirestoreDocId('c_IE0213'), true);
+  assert.strictEqual(isValidFirestoreDocId('..'), false);
+  assert.strictEqual(isValidFirestoreDocId('.'), false);
+  assert.strictEqual(isValidFirestoreDocId('bad/slash'), false);
+  assert.strictEqual(isValidFirestoreDocId('a'.repeat(129)), false);
+  assert.strictEqual(sanitizeDocId('../evil/id with spaces', 'fallback'), 'evil_id_with_spaces');
+  assert.strictEqual(sanitizeDocId('___', 'card_7'), 'card_7');
+
+  // ensureCardIds preserves valid unique IDs and deduplicates collisions
+  const withIds = ensureCardIds([
+    { id: 'custom_1', name: 'A', role: 'R', code: 'DUP' },
+    { name: 'B', role: 'R', code: 'DUP' },
+    { name: 'C', role: 'R', code: 'DUP' },
+    { name: 'D', role: 'R', code: '' },
+  ]);
+  assert.strictEqual(withIds[0].id, 'custom_1');
+  assert.strictEqual(withIds[1].id, 'c_DUP');
+  assert.strictEqual(withIds[2].id, 'c_DUP_2');
+  assert.strictEqual(withIds[3].id, 'card_4');
+  assert.strictEqual(new Set(withIds.map((c) => c.id)).size, 4);
+
+  // Image validation strictly matches firestore.rules (blocks SVG and >500k chars)
+  assert.strictEqual(isValidCardImageForFirestore('https://firebasestorage.googleapis.com/a.jpg'), true);
+  assert.strictEqual(isValidCardImageForFirestore('data:image/jpeg;base64,abc123'), true);
+  assert.strictEqual(isValidCardImageForFirestore('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.strictEqual(isValidCardImageForFirestore('javascript:alert(1)'), false);
+  assert.strictEqual(isValidCardImageForFirestore('data:image/png;base64,' + 'a'.repeat(MAX_CARD_IMAGE_CHARS)), false);
+
+  const { payload, skippedInlinePhotos } = buildCardDocPayload(
+    {
+      id: 'c_1',
+      name: 'N'.repeat(250),
+      role: 'Staff',
+      code: 'E1',
+      address: 'Indirapuram',
+      photo: 'https://cdn.example.com/p.jpg',
+      fatherPhoto: 'data:image/svg+xml;base64,PHN2Zz4=',
+      motherPhoto: 'data:image/png;base64,' + 'a'.repeat(MAX_CARD_IMAGE_CHARS),
+      extraUnknownKey: 'should-be-stripped',
+      createdAt: 'not-a-date',
+    },
+    'c_1',
+    '2026-12-27T08:00:00.000Z'
+  );
+  assert.strictEqual(payload.name.length, CARD_STRING_LIMITS.name);
+  assert.strictEqual('extraUnknownKey' in payload, false);
+  assert.strictEqual('createdAt' in payload, false);
+  assert.strictEqual(payload.photo, 'https://cdn.example.com/p.jpg');
+  assert.deepStrictEqual(skippedInlinePhotos.sort(), ['fatherPhoto', 'motherPhoto']);
+
+  // Merge prefers remote subcollection when present, keeps real local cards when remote empty
+  const def = { name: 'Sample', role: 'Role', code: 'DEMO-001' };
+  const realLocal = [{ name: 'Alice', role: 'Lead', code: 'A1' }];
+  const remote = [{ id: 'r1', name: 'Bob', role: 'Dev', code: 'B1' }];
+  assert.strictEqual(mergeRemoteAndLocalCards(remote, realLocal, def)[0].name, 'Bob');
+  assert.strictEqual(mergeRemoteAndLocalCards([], realLocal, def)[0].name, 'Alice');
+  assert.strictEqual(mergeRemoteAndLocalCards([], [def], def)[0].code, 'DEMO-001');
+
+  // Error classification for graceful offline/billing fallback
+  assert.strictEqual(isCloudUnavailableError({ code: 'permission-denied' }), true);
+  assert.strictEqual(isCloudUnavailableError({ code: 'storage/unauthorized' }), true);
+  assert.strictEqual(isCloudUnavailableError({ status: 403, message: 'requires billing' }), true);
+  assert.strictEqual(isCloudUnavailableError(new Error('client is offline')), true);
+  assert.strictEqual(isCloudUnavailableError(new Error('random bug')), false);
+
+  assert.strictEqual(chunkItems(Array.from({ length: 1001 }, (_, i) => i), FIRESTORE_BATCH_LIMIT).length, 3);
+});
+
+test('storage-adapter: sanitizes filenames, detects data URLs, and uploads only inline photo slots', async () => {
+  assert.strictEqual(sanitizeAssetFileName('../../my photo (1).png'), 'my_photo_1_.png');
+  assert.match(sanitizeAssetFileName('...'), /^asset_\d+\.webp$/);
+  assert.strictEqual(isInlineImageDataUrl('data:image/jpeg;base64,/9j/4AAQ'), true);
+  assert.strictEqual(isInlineImageDataUrl('https://example.com/a.jpg'), false);
+  assert.strictEqual(isRemoteHttpUrl('https://example.com/a.jpg'), true);
+  assert.strictEqual(isRemoteHttpUrl('data:image/png;base64,abc'), false);
+  assert.strictEqual(getImageExtensionFromDataUrl('data:image/jpeg;base64,abc'), 'jpg');
+  assert.strictEqual(getImageExtensionFromDataUrl('data:image/webp;base64,abc'), 'webp');
+
+  const localRes = await localDataUrlAdapter.saveImage('u1', 'photos', 'a.jpg', 'data:image/jpeg;base64,abc');
+  assert.strictEqual(localRes.isRemote, false);
+  assert.strictEqual(localRes.url, 'data:image/jpeg;base64,abc');
+
+  // Without userId, firebaseStorageAdapter cleanly falls back locally
+  const fbFallback = await firebaseStorageAdapter.saveImage(null, 'photos', 'a.jpg', 'data:image/jpeg;base64,abc');
+  assert.strictEqual(fbFallback.isRemote, false);
+  assert.strictEqual(fbFallback.fallbackUsed, true);
+
+  // uploadCardPhotoSlots uploads inline slots only, skips HTTPS URLs, keeps failed slots intact
+  const uploaded = [];
+  const fakeCloudAdapter = {
+    mode: 'firebase-storage',
+    async saveImage(userId, category, fileName, data) {
+      uploaded.push({ userId, category, fileName });
+      if (fileName.includes('motherPhoto')) {
+        return { url: data, isRemote: false, fallbackUsed: true };
+      }
+      return { url: `https://storage.example.com/${userId}/${fileName}`, isRemote: true };
+    },
+  };
+  const updatedCard = await uploadCardPhotoSlots(
+    'user_123',
+    {
+      id: 'c_42',
+      name: 'Riya',
+      role: 'Student',
+      code: 'S42',
+      photo: 'data:image/jpeg;base64,photoBytes',
+      fatherPhoto: 'https://already-remote.example.com/father.jpg',
+      motherPhoto: 'data:image/png;base64,motherBytes',
+    },
+    fakeCloudAdapter
+  );
+  assert.strictEqual(uploaded.length, 2);
+  assert.strictEqual(updatedCard.photo, 'https://storage.example.com/user_123/c_42_photo.jpg');
+  assert.strictEqual(updatedCard.fatherPhoto, 'https://already-remote.example.com/father.jpg');
+  assert.strictEqual(updatedCard.motherPhoto, 'data:image/png;base64,motherBytes');
+});
+
+test('600-card Phase 2 stress test: batch diff, incremental update, graceful fallback, and 1,200 unique ZIP names', async () => {
+  const start = performance.now();
+  const baseCards = ensureCardIds(
+    Array.from({ length: 600 }, (_, i) => ({
+      name: i % 10 === 0 ? 'देव सिंह' : `Student ${i % 50}`,
+      role: 'Student',
+      code: i < 20 ? 'DUP-CODE' : `S-${i}`,
+      address: `Tower ${i}, Sector 62, Noida`,
+      photo: i === 5
+        ? 'data:image/svg+xml;base64,PHN2Zz4='
+        : i === 9
+          ? 'data:image/png;base64,' + 'x'.repeat(MAX_CARD_IMAGE_CHARS)
+          : 'data:image/jpeg;base64,ok',
+    }))
+  );
+
+  // 1. Initial sync writes 600 docs across 2 batches (400 + 200) and skips 2 invalid photos
+  const batches = [];
+  const res1 = await syncCardsWithDeps('uid_test', [], baseCards, {
+    commitOps: async (_uid, ops) => {
+      assert.ok(ops.length <= FIRESTORE_BATCH_LIMIT);
+      batches.push(ops);
+    },
+    now: () => '2026-12-27T08:00:00.000Z',
+  });
+  assert.strictEqual(res1.status, 'synced');
+  assert.strictEqual(res1.written, 600);
+  assert.strictEqual(res1.deleted, 0);
+  assert.strictEqual(res1.skippedPhotos, 2);
+  assert.deepStrictEqual(batches.map((b) => b.length), [400, 200]);
+
+  // 2. No-op sync executes 0 batch commits
+  let noopCommits = 0;
+  const resNoop = await syncCardsWithDeps('uid_test', res1.syncedCards, res1.syncedCards, {
+    commitOps: async () => { noopCommits++; },
+  });
+  assert.strictEqual(resNoop.status, 'synced');
+  assert.strictEqual(noopCommits, 0);
+
+  // 3. Edit 1 card + delete 2 cards => exactly 1 upsert and 2 deletes
+  const edited = res1.syncedCards.slice(0, 598).map((c, idx) =>
+    idx === 123 ? { ...c, role: 'Head Boy' } : c
+  );
+  const diff = computeCardDiff(res1.syncedCards, edited);
+  assert.strictEqual(diff.upserts.length, 1);
+  assert.strictEqual(diff.deletes.length, 2);
+
+  const editBatches = [];
+  const res2 = await syncCardsWithDeps('uid_test', res1.syncedCards, edited, {
+    commitOps: async (_uid, ops) => { editBatches.push(ops); },
+    now: () => '2026-12-27T08:01:00.000Z',
+  });
+  assert.strictEqual(res2.status, 'synced');
+  assert.strictEqual(res2.written, 1);
+  assert.strictEqual(res2.deleted, 2);
+  assert.strictEqual(editBatches.length, 1);
+
+  // 4. Billing / permission error falls back cleanly to local-only without throwing
+  const resFallback = await syncCardsWithDeps('uid_test', [], baseCards.slice(0, 2), {
+    commitOps: async () => {
+      throw { code: 'permission-denied', message: 'requires billing' };
+    },
+  });
+  assert.strictEqual(resFallback.status, 'local-only');
+  assert.strictEqual(resFallback.written, 0);
+  assert.strictEqual(resFallback.syncedCards.length, 2);
+
+  // 5. 600 cards * 2 faces = 1,200 unique ZIP entry filenames despite duplicate codes
+  const used = new Set();
+  for (const card of baseCards) {
+    dedupeEntryName(`${card.code}_${card.name}_front`, 'png', used);
+    dedupeEntryName(`${card.code}_${card.name}_back`, 'png', used);
+  }
+  assert.strictEqual(used.size, 1200);
+  assert.ok(performance.now() - start < 2000, '600-card simulation should finish swiftly');
+});
+
+test('Phase 2 rules and Firebase config stay strictly aligned with cloud-cards allow-list', () => {
+  const firestoreRules = fs.readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
+  const storageRules = fs.readFileSync(new URL('../storage.rules', import.meta.url), 'utf8');
+  const firebaseJson = JSON.parse(fs.readFileSync(new URL('../firebase.json', import.meta.url), 'utf8'));
+  const firebaserc = JSON.parse(fs.readFileSync(new URL('../.firebaserc', import.meta.url), 'utf8'));
+
+  // Extract allowedKeys inside isValidCard(...)
+  const cardSection = firestoreRules.match(/function isValidCard\([\s\S]*?let allowedKeys = \[([\s\S]*?)\];/);
+  assert.ok(cardSection, 'Expected isValidCard allowedKeys in firestore.rules');
+  const ruleKeys = Array.from(cardSection[1].matchAll(/'([^']+)'/g), (m) => m[1]);
+  for (const key of CARD_DOC_ALLOWED_KEYS) {
+    assert.ok(ruleKeys.includes(key), `Key "${key}" in CARD_DOC_ALLOWED_KEYS missing from firestore.rules isValidCard`);
+  }
+
+  assert.ok(firestoreRules.includes('allow read, write: if false;'), 'firestore.rules must default deny');
+  assert.ok(storageRules.includes('request.auth != null && request.auth.uid == userId'), 'storage.rules must be owner-only');
+  assert.ok(storageRules.includes('allow read, write: if false;'), 'storage.rules must default deny');
+  assert.strictEqual(firebaseJson.firestore.rules, 'firestore.rules');
+  assert.strictEqual(firebaseJson.storage.rules, 'storage.rules');
+  assert.strictEqual(firebaserc.projects.default, 'id-card-login');
 });

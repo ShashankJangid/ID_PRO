@@ -1,5 +1,5 @@
 import React from 'react';
-import { Copy, Trash2, Image } from 'lucide-react';
+import { Copy, Trash2, Image, Lock, Unlock } from 'lucide-react';
 import type { CardElement, CardTemplate, Organization, DataField, QRFieldKey, CardData } from '@/types';
 import QRFieldPicker from '../shared/QRFieldPicker';
 import { buildQRData } from '../CardRenderer';
@@ -54,6 +54,7 @@ interface PropertiesPanelProps {
   cardData?: CardData;
   allRecords?: CardData[];
   siblingElements?: CardElement[];
+  isDragging?: boolean;
 }
 
 const dataFieldOptions: { value: DataField; label: string; group?: string }[] = [
@@ -118,6 +119,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   cardData,
   allRecords,
   siblingElements,
+  isDragging = false,
 }) => {
   const [alignOpen, setAlignOpen] = React.useState(false);
   const [dimOpen, setDimOpen] = React.useState(true);
@@ -133,13 +135,29 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   };
 
   return (
-    <div className="w-72 bg-white dark:bg-[hsl(222,47%,7%)] border-l border-gray-200 dark:border-[hsl(222,47%,18%)] overflow-y-auto">
+    <div
+      className="w-72 flex-shrink-0 bg-white dark:bg-[hsl(222,47%,7%)] border-l border-gray-200 dark:border-[hsl(222,47%,18%)] overflow-y-auto"
+      style={{ scrollbarGutter: 'stable' }}
+    >
       <div className="p-4 flex flex-col h-full">
         {/* Header Actions */}
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-sm font-bold text-gray-900 dark:text-white">Properties</h3>
           <div className="flex gap-1">
             <button
+              type="button"
+              onClick={() => onElementUpdate(selectedElement.id, { locked: !selectedElement.locked })}
+              className={`p-1.5 rounded transition-colors ${
+                selectedElement.locked
+                  ? 'text-amber-600 bg-amber-50 hover:bg-amber-100'
+                  : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100'
+              }`}
+              title={selectedElement.locked ? 'Unlock Element' : 'Lock Element'}
+            >
+              {selectedElement.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
               onClick={() => onDuplicateElement(selectedElement)}
               className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded transition-colors"
               title="Duplicate Element"
@@ -147,6 +165,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               <Copy className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
               onClick={() => onDeleteElement(selectedElement.id)}
               className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
               title="Delete Element"
@@ -852,15 +871,19 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       const siblings = siblingElements || [];
                       const records = allRecords && allRecords.length > 0 ? allRecords : [demoCard];
                       const enclosing = findEnclosingShape(selectedElement, siblings);
-                      const worst = evaluateElementWorstCase(selectedElement, siblings, records, organization);
-                      const statusColor =
-                        worst.overflowsWidth || worst.overflowsHeight
+                      const worst = isDragging
+                        ? null
+                        : evaluateElementWorstCase(selectedElement, siblings, records, organization);
+                      const statusColor = !worst
+                        ? 'bg-gray-50 text-gray-500 border-gray-200'
+                        : worst.overflowsWidth || worst.overflowsHeight
                           ? 'bg-red-50 text-red-700 border-red-200'
                           : worst.shrunk
                             ? 'bg-amber-50 text-amber-700 border-amber-200'
                             : 'bg-emerald-50 text-emerald-700 border-emerald-200';
-                      const statusText =
-                        worst.overflowsWidth || worst.overflowsHeight
+                      const statusText = !worst
+                        ? 'Adjusting position… (fit check pauses while dragging)'
+                        : worst.overflowsWidth || worst.overflowsHeight
                           ? `Overflow risk on row ${worst.recordIndex + 1}: "${worst.value.slice(0, 22)}"`
                           : worst.shrunk
                             ? `Auto-shrinks to ${worst.fontSize}px on row ${worst.recordIndex + 1} (${worst.checkedRecords} checked)`

@@ -51,7 +51,10 @@ export const TemplatePropertiesPanel: React.FC<TemplatePropertiesPanelProps> = (
   };
 
   return (
-    <div className="w-72 glass-panel border-l border-gray-200/10 overflow-y-auto select-none">
+    <div
+      className="w-72 flex-shrink-0 glass-panel border-l border-gray-200/10 overflow-y-auto select-none"
+      style={{ scrollbarGutter: 'stable' }}
+    >
       <div className="p-4 flex flex-col h-full space-y-5">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-gray-200/10">

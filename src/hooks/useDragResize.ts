@@ -1,5 +1,13 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import type { CardElement, CardTemplate } from '@/types';
+import {
+  DRAG_THRESHOLD_PX,
+  hasExceededDragThreshold,
+  computeDragPosition,
+  computeResizeBox,
+  type BoxDims,
+  type GuideLine,
+} from '@/lib/drag-math';
 
 interface UseDragResizeProps {
   currentTemplate: CardTemplate | null;
@@ -10,276 +18,210 @@ interface UseDragResizeProps {
   setSelectedElementId: (id: string | null) => void;
 }
 
+interface ActivePointerSession {
+  elId: string;
+  handle: string | null;
+  startMouse: { x: number; y: number };
+  startDims: BoxDims;
+  hasMoved: boolean;
+  hasCommittedHistory: boolean;
+}
+
 export function useDragResize({
   currentTemplate,
   elements,
   zoom,
-  cardRef,
   handleElementUpdate,
   setSelectedElementId,
 }: UseDragResizeProps) {
-  const [draggedEl, setDraggedEl] = useState<string | null>(null);
-  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
-  const [guides, setGuides] = useState<{ x?: number; y?: number }[]>([]);
-  const [hasCommittedStart, setHasCommittedStart] = useState(false);
+  const [guides, setGuides] = useState<GuideLine[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [activeBounds, setActiveBounds] = useState<BoxDims | null>(null);
 
-  // State to track resize actions
-  const [activeHandle, setActiveHandle] = useState<string | null>(null);
-  const [dragStartDims, setDragStartDims] = useState({ x: 0, y: 0, width: 0, height: 0 });
-  const [dragStartMouse, setDragStartMouse] = useState({ x: 0, y: 0 });
+  const sessionRef = useRef<ActivePointerSession | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingEventRef = useRef<{ clientX: number; clientY: number; altKey: boolean } | null>(null);
 
-  const handleMouseDown = (e: React.MouseEvent, elId: string) => {
-    e.preventDefault();
-    if (!currentTemplate) return;
-    const el = elements.find((item) => item.id === elId);
-    if (!el) return;
+  // Keep latest values in refs so window listeners never re-subscribe mid-drag
+  const latestRef = useRef({ currentTemplate, elements, zoom, handleElementUpdate });
+  useEffect(() => {
+    latestRef.current = { currentTemplate, elements, zoom, handleElementUpdate };
+  }, [currentTemplate, elements, zoom, handleElementUpdate]);
 
-    // Get parent relative container to align coordinate spaces perfectly
-    const parent = (e.currentTarget as HTMLElement).parentElement;
-    if (!parent) return;
-    const parentRect = parent.getBoundingClientRect();
-
-    setDragOffset({
-      x: (e.clientX - parentRect.left) / zoom - el.x,
-      y: (e.clientY - parentRect.top) / zoom - el.y,
-    });
-    setDraggedEl(elId);
-    setHasCommittedStart(false);
-    setSelectedElementId(elId);
-  };
-
-  const handleResizeStart = (e: React.MouseEvent, elId: string, handle: string) => {
-    e.preventDefault();
-    e.stopPropagation(); // Avoid triggering translation drag
-    if (!currentTemplate) return;
-    const el = elements.find((item) => item.id === elId);
-    if (!el) return;
-
-    setActiveHandle(handle);
-    setDraggedEl(elId);
-    setHasCommittedStart(false);
-    setDragStartDims({
-      x: el.x,
-      y: el.y,
-      width: el.width,
-      height: el.height,
-    });
-    setDragStartMouse({
-      x: e.clientX,
-      y: e.clientY,
-    });
-    setSelectedElementId(elId);
-  };
-
-  const handleMouseMove = useCallback(
-    (e: React.MouseEvent) => {
-      if (!draggedEl || !currentTemplate) return;
-      const card = cardRef.current;
-      if (!card) return;
-
-      const parent = card.parentElement;
-      if (!parent) return;
-      const rect = parent.getBoundingClientRect();
-
-      const dragged = elements.find((item) => item.id === draggedEl);
-      if (!dragged) return;
-
-      const cardW = currentTemplate.cardWidth;
-      const cardH = currentTemplate.cardHeight;
-      const SNAP = 6; // snap threshold in card-px
-      const MIN_SIZE = 15; // minimum allowed dimension
-
-      let commit = false;
-      if (!hasCommittedStart) {
-        commit = true;
-        setHasCommittedStart(true);
-      }
-
-      if (activeHandle) {
-        // ─── RESIZING OPERATIONS ───
-        const dx = (e.clientX - dragStartMouse.x) / zoom;
-        const dy = (e.clientY - dragStartMouse.y) / zoom;
-
-        let newX = dragStartDims.x;
-        let newY = dragStartDims.y;
-        let newW = dragStartDims.width;
-        let newH = dragStartDims.height;
-
-        const newGuides: { x?: number; y?: number }[] = [];
-
-        // 1. Resize horizontally
-        if (activeHandle.includes('right')) {
-          newW = Math.max(MIN_SIZE, dragStartDims.width + dx);
-          // Snap right edge to card border or other elements
-          const rightTarget = newX + newW;
-          let snappedRight = rightTarget;
-          const xTargets = [cardW];
-          elements.forEach((other) => {
-            if (other.id === draggedEl) return;
-            xTargets.push(other.x, other.x + other.width);
-          });
-          for (const target of xTargets) {
-            if (Math.abs(rightTarget - target) <= SNAP) {
-              snappedRight = target;
-              newGuides.push({ x: target });
-              break;
-            }
-          }
-          newW = Math.max(MIN_SIZE, snappedRight - newX);
-        } else if (activeHandle.includes('left')) {
-          const maxLeft = dragStartDims.x + dragStartDims.width - MIN_SIZE;
-          newX = Math.min(maxLeft, dragStartDims.x + dx);
-          // Snap left edge
-          let snappedLeft = newX;
-          const xTargets = [0];
-          elements.forEach((other) => {
-            if (other.id === draggedEl) return;
-            xTargets.push(other.x, other.x + other.width);
-          });
-          for (const target of xTargets) {
-            if (Math.abs(newX - target) <= SNAP) {
-              snappedLeft = target;
-              newGuides.push({ x: target });
-              break;
-            }
-          }
-          newX = Math.min(maxLeft, snappedLeft);
-          newW = Math.max(MIN_SIZE, dragStartDims.width + (dragStartDims.x - newX));
-        }
-
-        // 2. Resize vertically
-        if (activeHandle.includes('bottom')) {
-          newH = Math.max(MIN_SIZE, dragStartDims.height + dy);
-          // Snap bottom edge
-          const bottomTarget = newY + newH;
-          let snappedBottom = bottomTarget;
-          const yTargets = [cardH];
-          elements.forEach((other) => {
-            if (other.id === draggedEl) return;
-            yTargets.push(other.y, other.y + other.height);
-          });
-          for (const target of yTargets) {
-            if (Math.abs(bottomTarget - target) <= SNAP) {
-              snappedBottom = target;
-              newGuides.push({ y: target });
-              break;
-            }
-          }
-          newH = Math.max(MIN_SIZE, snappedBottom - newY);
-        } else if (activeHandle.includes('top')) {
-          const maxTop = dragStartDims.y + dragStartDims.height - MIN_SIZE;
-          newY = Math.min(maxTop, dragStartDims.y + dy);
-          // Snap top edge
-          let snappedTop = newY;
-          const yTargets = [0];
-          elements.forEach((other) => {
-            if (other.id === draggedEl) return;
-            yTargets.push(other.y, other.y + other.height);
-          });
-          for (const target of yTargets) {
-            if (Math.abs(newY - target) <= SNAP) {
-              snappedTop = target;
-              newGuides.push({ y: target });
-              break;
-            }
-          }
-          newY = Math.min(maxTop, snappedTop);
-          newH = Math.max(MIN_SIZE, dragStartDims.height + (dragStartDims.y - newY));
-        }
-
-        setGuides(newGuides);
-        handleElementUpdate(draggedEl, {
-          x: Math.round(newX),
-          y: Math.round(newY),
-          width: Math.round(newW),
-          height: Math.round(newH),
-        }, commit);
-      } else {
-        // ─── TRANSLATION (DRAG MOVE) ───
-        let x = (e.clientX - rect.left) / zoom - dragOffset.x;
-        let y = (e.clientY - rect.top) / zoom - dragOffset.y;
-        const elW = dragged.width;
-        const elH = dragged.height;
-        x = Math.min(Math.max(0, Math.round(x)), Math.max(0, cardW - elW));
-        y = Math.min(Math.max(0, Math.round(y)), Math.max(0, cardH - elH));
-
-        const newGuides: { x?: number; y?: number }[] = [];
-
-        // Center / Edge Snap Targets
-        const xTargets = [
-          { val: 0, guide: 0 },
-          { val: (cardW - elW) / 2, guide: cardW / 2 },
-          { val: cardW - elW, guide: cardW },
-        ];
-        const yTargets = [
-          { val: 0, guide: 0 },
-          { val: (cardH - elH) / 2, guide: cardH / 2 },
-          { val: cardH - elH, guide: cardH },
-        ];
-
-        // Snaps to other elements (edges + centers, including enclosing shape boxes)
-        elements.forEach((other) => {
-          if (other.id === draggedEl) return;
-          xTargets.push(
-            { val: other.x, guide: other.x },
-            { val: other.x + other.width, guide: other.x + other.width },
-            { val: other.x - elW, guide: other.x },
-            { val: other.x + (other.width - elW) / 2, guide: other.x + other.width / 2 }
-          );
-          yTargets.push(
-            { val: other.y, guide: other.y },
-            { val: other.y + other.height, guide: other.y + other.height },
-            { val: other.y - elH, guide: other.y },
-            { val: other.y + (other.height - elH) / 2, guide: other.y + other.height / 2 }
-          );
-        });
-
-        for (const t of xTargets) {
-          if (Math.abs(x - t.val) <= SNAP) {
-            x = t.val;
-            newGuides.push({ x: t.guide });
-            break;
-          }
-        }
-        for (const t of yTargets) {
-          if (Math.abs(y - t.val) <= SNAP) {
-            y = t.val;
-            newGuides.push({ y: t.guide });
-            break;
-          }
-        }
-
-        setGuides(newGuides);
-        handleElementUpdate(draggedEl, {
-          x: Math.round(x),
-          y: Math.round(y),
-        }, commit);
-      }
-    },
-    [
-      draggedEl,
-      dragOffset,
-      activeHandle,
-      dragStartDims,
-      dragStartMouse,
-      zoom,
-      handleElementUpdate,
-      currentTemplate,
-      elements,
-      cardRef,
-      hasCommittedStart,
-    ]
-  );
-
-  const handleMouseUp = useCallback(() => {
-    setDraggedEl(null);
-    setActiveHandle(null);
+  const stopSession = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    pendingEventRef.current = null;
+    sessionRef.current = null;
     setGuides([]);
-    setHasCommittedStart(false);
+    setIsDragging(false);
+    setActiveDragId(null);
+    setActiveBounds(null);
   }, []);
 
+  const flushMove = useCallback(() => {
+    rafRef.current = null;
+    const session = sessionRef.current;
+    const ev = pendingEventRef.current;
+    if (!session || !ev) return;
+
+    const { currentTemplate: tpl, elements: els, zoom: z, handleElementUpdate: update } = latestRef.current;
+    if (!tpl) return;
+
+    // Require Euclidean deadzone before moving or committing undo history
+    if (!session.hasMoved) {
+      if (!hasExceededDragThreshold(session.startMouse.x, session.startMouse.y, ev.clientX, ev.clientY, DRAG_THRESHOLD_PX)) {
+        return;
+      }
+      session.hasMoved = true;
+      setIsDragging(true);
+      setActiveDragId(session.elId);
+    }
+
+    const commit = !session.hasCommittedHistory;
+    if (commit) {
+      session.hasCommittedHistory = true;
+    }
+
+    if (session.handle) {
+      const { box, guides: nextGuides } = computeResizeBox(
+        session.handle,
+        session.startDims,
+        session.startMouse,
+        { x: ev.clientX, y: ev.clientY },
+        z,
+        tpl.cardWidth,
+        tpl.cardHeight,
+        session.elId,
+        els,
+        ev.altKey
+      );
+      setGuides(nextGuides);
+      setActiveBounds(box);
+      update(session.elId, box, commit);
+    } else {
+      const { x, y, guides: nextGuides } = computeDragPosition(
+        session.startDims,
+        session.startMouse,
+        { x: ev.clientX, y: ev.clientY },
+        z,
+        tpl.cardWidth,
+        tpl.cardHeight,
+        session.elId,
+        els,
+        ev.altKey
+      );
+      const nextBox: BoxDims = {
+        x,
+        y,
+        width: session.startDims.width,
+        height: session.startDims.height,
+      };
+      setGuides(nextGuides);
+      setActiveBounds(nextBox);
+      update(session.elId, { x, y }, commit);
+    }
+  }, []);
+
+  // Attach window listeners once so releasing outside the canvas can NEVER stick
+  useEffect(() => {
+    const onWindowMouseMove = (e: MouseEvent) => {
+      if (!sessionRef.current) return;
+      pendingEventRef.current = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
+      if (rafRef.current === null) {
+        rafRef.current = requestAnimationFrame(flushMove);
+      }
+    };
+
+    const onWindowMouseUp = () => {
+      if (!sessionRef.current) return;
+      stopSession();
+    };
+
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      const session = sessionRef.current;
+      if (!session || e.key !== 'Escape') return;
+      e.preventDefault();
+      if (session.hasMoved) {
+        // Restore exact starting coordinates/size on cancel
+        latestRef.current.handleElementUpdate(session.elId, { ...session.startDims }, false);
+      }
+      stopSession();
+    };
+
+    window.addEventListener('mousemove', onWindowMouseMove);
+    window.addEventListener('mouseup', onWindowMouseUp);
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => {
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('keydown', onWindowKeyDown);
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    };
+  }, [flushMove, stopSession]);
+
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent, elId: string) => {
+      if (e.button !== 0) return; // left click only
+      e.preventDefault();
+      e.stopPropagation();
+      const { currentTemplate: tpl, elements: els } = latestRef.current;
+      if (!tpl) return;
+      const el = els.find((item) => item.id === elId);
+      if (!el) return;
+
+      // Always allow selecting, even if locked — but never drag a locked element
+      setSelectedElementId(elId);
+      if (el.locked) return;
+
+      sessionRef.current = {
+        elId,
+        handle: null,
+        startMouse: { x: e.clientX, y: e.clientY },
+        startDims: { x: el.x, y: el.y, width: el.width, height: el.height },
+        hasMoved: false,
+        hasCommittedHistory: false,
+      };
+    },
+    [setSelectedElementId]
+  );
+
+  const handleResizeStart = useCallback(
+    (e: React.MouseEvent, elId: string, handle: string) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const { currentTemplate: tpl, elements: els } = latestRef.current;
+      if (!tpl) return;
+      const el = els.find((item) => item.id === elId);
+      if (!el || el.locked) return;
+
+      setSelectedElementId(elId);
+      sessionRef.current = {
+        elId,
+        handle,
+        startMouse: { x: e.clientX, y: e.clientY },
+        startDims: { x: el.x, y: el.y, width: el.width, height: el.height },
+        hasMoved: false,
+        hasCommittedHistory: false,
+      };
+    },
+    [setSelectedElementId]
+  );
+
+  // Kept as no-op callbacks for backward compatibility if passed anywhere
+  const handleMouseMove = useCallback(() => {}, []);
+  const handleMouseUp = useCallback(() => {
+    if (sessionRef.current) stopSession();
+  }, [stopSession]);
+
   return {
-    draggedEl,
+    draggedEl: activeDragId,
+    isDragging,
+    activeBounds,
     guides,
     handleMouseDown,
     handleResizeStart,

@@ -58,6 +58,7 @@ export interface CardElement {
   /** For dynamic logos: index into organization.logos[] */
   logoIndex?: number;
   staticImageUrl?: string; rotation?: number; zIndex?: number;
+  locked?: boolean;
   /** QR code fields to include */
   qrFields?: QRFieldKey[];
 }

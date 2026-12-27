@@ -328,3 +328,53 @@ export function applyLetterSpacingWorkaround(
     }
   });
 }
+
+const COMPLEX_SCRIPT_TEXT_RE =
+  /[\u0590-\u07FF\u0900-\u109F\u1780-\u18AF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+/** True when text contains RTL or Indic combining scripts whose ligatures must not be split. */
+export function hasComplexScript(text: string): boolean {
+  return Boolean(text) && COMPLEX_SCRIPT_TEXT_RE.test(text);
+}
+
+/**
+ * Guarantee unique archive entry names across bulk ZIP exports.
+ * Duplicate card codes/names become `base_2.ext`, `base_3.ext`, ... instead of
+ * silently overwriting earlier cards.
+ */
+export function dedupeEntryName(
+  baseName: string,
+  ext: string,
+  usedNames: Set<string>
+): string {
+  const safeExt = ext.replace(/^\.+/, '').toLowerCase() || 'bin';
+  const safeBase = baseName.trim() || 'card';
+  let candidate = `${safeBase}.${safeExt}`;
+  let counter = 2;
+  while (usedNames.has(candidate.toLowerCase())) {
+    candidate = `${safeBase}_${counter}.${safeExt}`;
+    counter++;
+  }
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
+/**
+ * Compute a safe, crisp rasterization scale for bulk exports.
+ * Caps huge (200+ card) lossless PNG batches at 2x (~600 DPI CR80) to avoid browser OOM
+ * while honoring the user's Standard (2x) / HD (3x) preference everywhere else.
+ */
+export function getBatchExportScale(
+  quality: 'compressed' | 'original',
+  cardCount: number,
+  outputKind: 'pdf' | 'png' | 'print'
+): number {
+  const preferred = quality === 'compressed' ? 2 : 3;
+  if (outputKind === 'png' && cardCount >= 200) {
+    return 2;
+  }
+  if (cardCount >= 1000 && preferred > 2) {
+    return 2;
+  }
+  return preferred;
+}

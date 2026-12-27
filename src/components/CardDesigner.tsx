@@ -96,16 +96,73 @@ const CardDesigner: React.FC = () => {
       : currentTemplate.backElements
     : [];
 
+  const selectedElement = elements.find((el) => el.id === selectedElementId);
+
+  const handleElementUpdate = useCallback(
+    (id: string, updates: Partial<CardElement>, commitToHistory = true) => {
+      setCurrentTemplate((prev) => {
+        if (!prev) return null;
+        const newTemplate = { ...prev };
+        const sideElements =
+          designerSide === 'front' ? [...newTemplate.frontElements] : [...newTemplate.backElements];
+        const idx = sideElements.findIndex((el) => el.id === id);
+        if (idx >= 0) {
+          sideElements[idx] = { ...sideElements[idx], ...updates };
+          if (designerSide === 'front') {
+            newTemplate.frontElements = sideElements;
+          } else {
+            newTemplate.backElements = sideElements;
+          }
+          return newTemplate;
+        }
+        return prev;
+      }, commitToHistory);
+    },
+    [designerSide, setCurrentTemplate]
+  );
+
+  // Dragging and alignment guides logic
+  const {
+    guides,
+    isDragging,
+    activeBounds,
+    handleMouseDown,
+    handleResizeStart,
+    handleMouseMove,
+    handleMouseUp,
+  } = useDragResize({
+    currentTemplate,
+    elements,
+    zoom,
+    cardRef,
+    handleElementUpdate,
+    setSelectedElementId,
+  });
+
+  // Pause heavy cross-record Advisor measurements while actively dragging/resizing
+  const advisorCacheRef = useRef<AdvisorIssue[]>([]);
   const advisorIssues = useMemo(() => {
     if (!currentTemplate) return [];
-    return analyzeTemplateLayout(
+    if (isDragging) return advisorCacheRef.current;
+    const result = analyzeTemplateLayout(
       elements,
       currentTemplate.cardWidth,
       currentTemplate.cardHeight,
       cardDataList,
       organization
     );
-  }, [currentTemplate, elements, cardDataList, organization]);
+    advisorCacheRef.current = result;
+    return result;
+  }, [currentTemplate, elements, cardDataList, organization, isDragging]);
+
+  const handleToggleLock = useCallback(
+    (id: string) => {
+      const target = elements.find((e) => e.id === id);
+      if (!target) return;
+      handleElementUpdate(id, { locked: !target.locked }, true);
+    },
+    [elements, handleElementUpdate]
+  );
 
   const flaggedElementIds = useMemo(() => {
     const map = new Map<string, 'error' | 'warning' | 'info'>();
@@ -170,47 +227,6 @@ const CardDesigner: React.FC = () => {
       'success'
     );
   }, [advisorIssues, cardDataList, designerSide, setCardDataList, setCurrentTemplate, showToast]);
-
-  const selectedElement = elements.find((el) => el.id === selectedElementId);
-
-  const handleElementUpdate = useCallback(
-    (id: string, updates: Partial<CardElement>, commitToHistory = true) => {
-      setCurrentTemplate((prev) => {
-        if (!prev) return null;
-        const newTemplate = { ...prev };
-        const sideElements =
-          designerSide === 'front' ? [...newTemplate.frontElements] : [...newTemplate.backElements];
-        const idx = sideElements.findIndex((el) => el.id === id);
-        if (idx >= 0) {
-          sideElements[idx] = { ...sideElements[idx], ...updates };
-          if (designerSide === 'front') {
-            newTemplate.frontElements = sideElements;
-          } else {
-            newTemplate.backElements = sideElements;
-          }
-          return newTemplate;
-        }
-        return prev;
-      }, commitToHistory);
-    },
-    [designerSide, setCurrentTemplate]
-  );
-
-  // Dragging and alignment guides logic
-  const {
-    guides,
-    handleMouseDown,
-    handleResizeStart,
-    handleMouseMove,
-    handleMouseUp,
-  } = useDragResize({
-    currentTemplate,
-    elements,
-    zoom,
-    cardRef,
-    handleElementUpdate,
-    setSelectedElementId,
-  });
 
   const addElement = (type: CardElement['type'] | 'logo') => {
     if (!currentTemplate) return;
@@ -445,9 +461,9 @@ const CardDesigner: React.FC = () => {
         return;
       }
 
-      // 4. Delete element
+      // 4. Delete element (ignore if locked)
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedElementId) {
+        if (selectedElementId && !selectedElement?.locked) {
           e.preventDefault();
           deleteElement(selectedElementId);
         }
@@ -483,7 +499,7 @@ const CardDesigner: React.FC = () => {
       if (dx !== 0 || dy !== 0) {
         if (selectedElementId) {
           const el = elements.find((x) => x.id === selectedElementId);
-          if (el) {
+          if (el && !el.locked) {
             handleElementUpdate(selectedElementId, {
               x: el.x + dx,
               y: el.y + dy,
@@ -552,6 +568,7 @@ const CardDesigner: React.FC = () => {
         onMoveElement={moveElement}
         onDeleteElement={deleteElement}
         onReorderElements={reorderElements}
+        onToggleLock={handleToggleLock}
       />
 
       {/* Canvas Area */}
@@ -561,7 +578,13 @@ const CardDesigner: React.FC = () => {
           <div className="flex items-center gap-3 min-w-0 overflow-hidden">
             <span className="text-sm font-bold text-gray-900 dark:text-white min-w-0 flex-shrink flex items-center gap-1.5" title={currentTemplate.name}>
               <span className="truncate">{currentTemplate.name}</span>
-              {canUndo && <span className="text-amber-500 text-[10px] whitespace-nowrap bg-amber-500/10 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-500/20 flex-shrink-0">(Unsaved)</span>}
+              <span
+                className={`text-amber-500 text-[10px] whitespace-nowrap bg-amber-500/10 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-500/20 flex-shrink-0 transition-opacity ${
+                  canUndo ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                (Unsaved)
+              </span>
             </span>
             <div className="flex bg-gray-500/10 rounded-lg p-0.5">
               <button
@@ -658,23 +681,24 @@ const CardDesigner: React.FC = () => {
               <Download className="w-3.5 h-3.5" />
               Download Template
             </button>
-            {canUndo && (
-              <>
-                <button
-                  onClick={handleDiscard}
-                  className="px-3 py-1.5 glass-btn rounded-lg text-xs font-semibold text-gray-600 dark:text-gray-300 hover:text-red-500 transition-colors"
-                >
-                  Discard
-                </button>
-                <button
-                  onClick={handleSave}
-                  className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold hover:bg-emerald-700 transition-all active:scale-[0.97] flex items-center gap-1.5"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  Save
-                </button>
-              </>
-            )}
+            {/* Always keep Discard / Save slots rendered so top bar NEVER shifts horizontally */}
+            <button
+              type="button"
+              onClick={handleDiscard}
+              disabled={!canUndo}
+              className="px-3 py-1.5 glass-btn rounded-lg text-xs font-semibold text-gray-600 dark:text-gray-300 hover:text-red-500 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={!canUndo}
+              className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold hover:bg-emerald-700 disabled:opacity-35 disabled:cursor-not-allowed transition-all active:scale-[0.97] flex items-center gap-1.5"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Save
+            </button>
           </div>
         </div>
 
@@ -774,6 +798,8 @@ const CardDesigner: React.FC = () => {
           zoom={zoom}
           elements={elements}
           selectedElementId={selectedElementId}
+          isDragging={isDragging}
+          activeBounds={activeBounds}
           flaggedElementIds={flaggedElementIds}
           guides={guides}
           cardRef={cardRef}
@@ -797,6 +823,7 @@ const CardDesigner: React.FC = () => {
           cardData={demoCard}
           allRecords={cardDataList}
           siblingElements={elements}
+          isDragging={isDragging}
         />
       ) : (
         <TemplatePropertiesPanel

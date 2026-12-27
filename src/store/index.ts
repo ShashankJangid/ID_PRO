@@ -9,7 +9,23 @@ import { db, auth } from '@/lib/firebase';
 import { autoFitTemplate } from '@/lib/templateAutoFit';
 import { clampCardDimension, isSafeCanvaEmbedUrl, sanitizeJsonObject } from '@/lib/format-utils';
 import { suggestMappings } from '@/lib/column-mapping';
+import {
+  ensureCardIds,
+  isCloudUnavailableError,
+  isValidFirestoreDocId,
+  loadCardsFromFirestore,
+  mergeRemoteAndLocalCards,
+  sanitizeDocId,
+  syncCardsToFirestore,
+} from '@/lib/cloud-cards';
+import {
+  getActiveStorageAdapter,
+  isCloudSubcollectionEnabled,
+  uploadCardPhotoSlots,
+} from '@/lib/storage-adapter';
 export { suggestMappings };
+
+export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'local-only' | 'error';
 
 interface AppState {
   activeTab: AppTab;
@@ -57,6 +73,7 @@ interface AppState {
   setThemeColor: (color: string) => void;
   themeGradientColor: string;
   setThemeGradientColor: (color: string) => void;
+  cloudSyncStatus: CloudSyncStatus;
   exportFullProjectBackup: () => void;
   importFullProjectBackup: (jsonData: string) => boolean;
 }
@@ -202,30 +219,44 @@ const sanitizeForFirestore = (obj: any): any => {
 };
 
 const saveTemplateToFirestore = async (userId: string, template: CardTemplate) => {
-  if (!userId || !template || template.isBuiltIn) return;
+  if (!userId || !template || template.isBuiltIn || auth.currentUser?.uid !== userId) return;
+  const safeTemplateId = isValidFirestoreDocId(template.id)
+    ? template.id
+    : sanitizeDocId(template.id, 'tpl');
   try {
-    const docRef = doc(db, 'users', userId, 'templates', template.id);
+    const docRef = doc(db, 'users', userId, 'templates', safeTemplateId);
     const dataToSave = sanitizeForFirestore({
       ...template,
+      id: safeTemplateId,
       updatedAt: new Date().toISOString(),
     });
     await setDoc(docRef, dataToSave);
   } catch (e) {
+    if (isCloudUnavailableError(e)) {
+      useAppStore.setState({ cloudSyncStatus: 'local-only' });
+      return;
+    }
     console.error('Error saving template to Firestore:', e);
   }
 };
 
 const deleteTemplateFromFirestore = async (userId: string, templateId: string) => {
-  if (!userId || !templateId) return;
+  if (!userId || !templateId || auth.currentUser?.uid !== userId) return;
   try {
     const docRef = doc(db, 'users', userId, 'templates', templateId);
     await deleteDoc(docRef);
   } catch (e) {
-    console.error('Error deleting template from Firestore:', e);
+    if (!isCloudUnavailableError(e)) {
+      console.error('Error deleting template from Firestore:', e);
+    }
   }
 };
 
 const FIRESTORE_SAFE_DOC_BYTES = 900_000; // Leave headroom under Firestore's 1 MiB limit
+
+let lastSyncedCards: CardData[] = [];
+let cardSubcollectionActive = false;
+let latestSyncGen = 0;
 
 const getUtf8ByteLength = (str: string): number => {
   if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length;
@@ -254,14 +285,16 @@ function createCancellableDebounce<T extends (...args: any[]) => void>(func: T, 
 
 const saveFullStateToFirestore = async (userId: string, partialOverrides?: any) => {
   if (!userId || auth.currentUser?.uid !== userId) return;
+  const myGen = ++latestSyncGen;
   try {
     const currentState = useAppStore.getState();
     const state = { ...currentState, ...partialOverrides };
+    const normalizedCards = ensureCardIds(Array.isArray(state.cardDataList) ? state.cardDataList : []);
     const docRef = doc(db, 'users', userId);
     const dataToSave = sanitizeForFirestore({
       organization: state.organization,
       hasSetup: state.hasSetup,
-      cardDataList: state.cardDataList,
+      cardDataList: normalizedCards,
       activeTemplateId: state.activeTemplateId,
       columnMappings: state.columnMappings,
       exportFormat: state.exportFormat,
@@ -271,8 +304,13 @@ const saveFullStateToFirestore = async (userId: string, partialOverrides?: any) 
       updatedAt: new Date().toISOString(),
     });
     const byteSize = getUtf8ByteLength(JSON.stringify(dataToSave));
-    if (byteSize > FIRESTORE_SAFE_DOC_BYTES) {
-      // Fall back to syncing settings/metadata without large embedded card photos
+    const useSubcollection =
+      byteSize > FIRESTORE_SAFE_DOC_BYTES || isCloudSubcollectionEnabled() || cardSubcollectionActive;
+
+    useAppStore.setState({ cloudSyncStatus: 'syncing' });
+
+    if (useSubcollection) {
+      // Phase 2: Keep parent user doc compact and incrementally sync cards to `users/{uid}/cards`
       const compactData = sanitizeForFirestore({
         organization: state.organization,
         hasSetup: state.hasSetup,
@@ -285,19 +323,89 @@ const saveFullStateToFirestore = async (userId: string, partialOverrides?: any) 
         updatedAt: new Date().toISOString(),
       });
       await setDoc(docRef, compactData, { merge: true });
-      const now = Date.now();
-      if (now - lastOversizeToastAt > 15_000) {
-        lastOversizeToastAt = now;
-        useAppStore.getState().showToast(
-          'Card data exceeds cloud sync limit (1MB) — kept safely on this device.',
-          'info'
-        );
+      if (auth.currentUser?.uid !== userId || myGen !== latestSyncGen) return;
+
+      const adapter = getActiveStorageAdapter();
+      const prevById = new Map(normalizedCards.map((c) => [c.id, c]));
+      const syncRes = await syncCardsToFirestore(
+        userId,
+        lastSyncedCards,
+        normalizedCards,
+        adapter.mode === 'firebase-storage'
+          ? (uid, card) => uploadCardPhotoSlots(uid, card, adapter)
+          : undefined
+      );
+      if (auth.currentUser?.uid !== userId || myGen !== latestSyncGen) return;
+
+      if (syncRes.status === 'synced') {
+        cardSubcollectionActive = true;
+        lastSyncedCards = syncRes.syncedCards;
+        useAppStore.setState({ cloudSyncStatus: 'synced' });
+
+        // If Cloud Storage replaced inline Base64 photos with HTTPS URLs, patch only unchanged slots
+        if (adapter.mode === 'firebase-storage') {
+          const urlById = new Map(syncRes.syncedCards.map((c) => [c.id, c]));
+          const live = useAppStore.getState().cardDataList;
+          let changed = false;
+          const patched = live.map((c) => {
+            const updated = c.id ? urlById.get(c.id) : undefined;
+            const snapshot = c.id ? prevById.get(c.id) : undefined;
+            if (!updated || !snapshot) return c;
+            let nextCard: CardData | null = null;
+            for (const slot of ['photo', 'fatherPhoto', 'motherPhoto', 'guardianPhoto'] as const) {
+              if (updated[slot] !== snapshot[slot] && c[slot] === snapshot[slot]) {
+                if (!nextCard) nextCard = { ...c };
+                nextCard[slot] = updated[slot];
+              }
+            }
+            if (nextCard) {
+              changed = true;
+              return nextCard;
+            }
+            return c;
+          });
+          if (changed) useAppStore.setState({ cardDataList: patched });
+        }
+
+        if (syncRes.skippedPhotos > 0) {
+          const now = Date.now();
+          if (now - lastOversizeToastAt > 15_000) {
+            lastOversizeToastAt = now;
+            useAppStore.getState().showToast(
+              `Synced ${normalizedCards.length} cards to cloud. ${syncRes.skippedPhotos} large photo(s) kept locally until Cloud Storage is enabled.`,
+              'info'
+            );
+          }
+        }
+      } else {
+        useAppStore.setState({ cloudSyncStatus: syncRes.status });
+        const now = Date.now();
+        if (now - lastOversizeToastAt > 15_000) {
+          lastOversizeToastAt = now;
+          useAppStore.getState().showToast(
+            'Card data exceeds cloud sync limit (1MB) — kept safely on this device.',
+            'info'
+          );
+        }
       }
       return;
     }
+
     await setDoc(docRef, dataToSave, { merge: true });
+    if (auth.currentUser?.uid !== userId || myGen !== latestSyncGen) return;
+    lastSyncedCards = normalizedCards;
+    useAppStore.setState({ cloudSyncStatus: 'synced' });
   } catch (e) {
+    if (isCloudUnavailableError(e)) {
+      if (auth.currentUser?.uid === userId && myGen === latestSyncGen) {
+        useAppStore.setState({ cloudSyncStatus: 'local-only' });
+      }
+      return;
+    }
     console.error('Error saving user state to Firestore:', e);
+    if (auth.currentUser?.uid === userId && myGen === latestSyncGen) {
+      useAppStore.setState({ cloudSyncStatus: 'error' });
+    }
   }
 };
 
@@ -394,16 +502,17 @@ export const useAppStore = create<AppState>()(
       setCardDataList: (list) =>
         set(() => {
           sessionIsDirty = true;
+          const normalized = ensureCardIds(list);
           const userId = auth.currentUser?.uid;
           if (userId) {
-            debouncedSaveFullStateToFirestore(userId, { cardDataList: list });
+            debouncedSaveFullStateToFirestore(userId, { cardDataList: normalized });
           }
-          return { cardDataList: list, activeCardIndex: 0 };
+          return { cardDataList: normalized, activeCardIndex: 0 };
         }),
       addCardData: (data) =>
         set((state) => {
           sessionIsDirty = true;
-          const newList = [...state.cardDataList, data];
+          const newList = ensureCardIds([...state.cardDataList, data]);
           const userId = auth.currentUser?.uid;
           if (userId) {
             debouncedSaveFullStateToFirestore(userId, { cardDataList: newList });
@@ -482,6 +591,7 @@ export const useAppStore = create<AppState>()(
           }
           return { themeGradientColor: color };
         }),
+      cloudSyncStatus: 'idle',
       exportFullProjectBackup: () => {
         const state = get();
         const backupData = {
@@ -574,7 +684,7 @@ export const useAppStore = create<AppState>()(
           const activeTId = rawActiveTId && finalTemplates.some((t: CardTemplate) => t.id === rawActiveTId)
             ? rawActiveTId
             : (finalTemplates[0]?.id || get().activeTemplateId);
-          const finalCards = newCards.length > 0 ? newCards : [defaultCardData];
+          const finalCards = ensureCardIds(newCards.length > 0 ? newCards : [defaultCardData]);
           const activeCIdx = typeof data.activeCardIndex === 'number'
             ? Math.max(0, Math.min(data.activeCardIndex, finalCards.length - 1))
             : 0;
@@ -680,12 +790,14 @@ export function getFieldValue(
 }
 
 export async function syncStoreWithFirestore(userId: string | null) {
-  if (!userId) return;
+  if (!userId || auth.currentUser?.uid !== userId) return;
 
+  useAppStore.setState({ cloudSyncStatus: 'syncing' });
   try {
     // 1. Fetch remote user profile document
     const userDocRef = doc(db, 'users', userId);
     const userDocSnap = await getDoc(userDocRef);
+    if (auth.currentUser?.uid !== userId) return;
     let remoteData: any = null;
 
     if (userDocSnap.exists()) {
@@ -695,12 +807,14 @@ export async function syncStoreWithFirestore(userId: string | null) {
     // 2. Fetch remote custom templates
     const templatesColRef = collection(db, 'users', userId, 'templates');
     const templatesSnap = await getDocs(templatesColRef);
+    if (auth.currentUser?.uid !== userId) return;
     const remoteTemplates: CardTemplate[] = [];
     templatesSnap.forEach((docSnap) => {
       remoteTemplates.push(docSnap.data() as CardTemplate);
     });
 
     const { getBuiltInTemplates } = await import('@/templates/built-in');
+    if (auth.currentUser?.uid !== userId) return;
     const builtIns = getBuiltInTemplates();
 
     const mergedTemplatesMap = new Map<string, CardTemplate>();
@@ -713,10 +827,27 @@ export async function syncStoreWithFirestore(userId: string | null) {
       // User has existing cloud data: Load ONLY this specific user's cloud data
       const mergedOrg: Organization = { ...defaultOrg, ...(remoteData.organization || {}) };
       const localState = useAppStore.getState();
-      const hasLocalCards = Array.isArray(localState.cardDataList) && localState.cardDataList.length > 0 && localState.cardDataList[0]?.code !== 'DEMO-001';
-      const mergedCards = (Array.isArray(remoteData.cardDataList) && remoteData.cardDataList.length > 0)
-        ? remoteData.cardDataList
-        : (hasLocalCards ? localState.cardDataList : [defaultCardData]);
+
+      let mergedCards: CardData[];
+      if (Array.isArray(remoteData.cardDataList) && remoteData.cardDataList.length > 0) {
+        mergedCards = ensureCardIds(remoteData.cardDataList);
+        lastSyncedCards = mergedCards;
+        cardSubcollectionActive = false;
+      } else {
+        // Phase 2: Check `users/{uid}/cards` subcollection when parent doc omits cardDataList
+        const subRes = await loadCardsFromFirestore(userId);
+        if (auth.currentUser?.uid !== userId) return;
+        mergedCards = mergeRemoteAndLocalCards(subRes.cards, localState.cardDataList, defaultCardData);
+        if (subRes.cards.length > 0) {
+          lastSyncedCards = subRes.cards;
+          cardSubcollectionActive = true;
+        } else {
+          lastSyncedCards = [];
+          cardSubcollectionActive = isCloudSubcollectionEnabled();
+        }
+      }
+
+      const clampedCardIdx = Math.max(0, Math.min(localState.activeCardIndex, mergedCards.length - 1));
       const remoteActiveId = typeof remoteData.activeTemplateId === 'string' ? remoteData.activeTemplateId : null;
       const mergedActiveTemplateId = remoteActiveId && mergedTemplates.some((t) => t.id === remoteActiveId)
         ? remoteActiveId
@@ -730,6 +861,7 @@ export async function syncStoreWithFirestore(userId: string | null) {
       useAppStore.setState({
         organization: mergedOrg,
         cardDataList: mergedCards,
+        activeCardIndex: clampedCardIdx,
         templates: mergedTemplates,
         activeTemplateId: mergedActiveTemplateId,
         hasSetup: mergedHasSetup,
@@ -737,6 +869,7 @@ export async function syncStoreWithFirestore(userId: string | null) {
         themeColor: mergedThemeColor,
         themeGradientColor: mergedThemeGrad,
         darkMode: mergedDarkMode,
+        cloudSyncStatus: 'synced',
       });
     } else {
       // First time login on this account: Check if local IndexedDB for this user has custom data
@@ -753,37 +886,51 @@ export async function syncStoreWithFirestore(userId: string | null) {
           hasSetup: false,
           templates: mergedTemplates,
           activeTemplateId: mergedTemplates[0]?.id || null,
-          cardDataList: [defaultCardData],
+          cardDataList: ensureCardIds([defaultCardData]),
           activeCardIndex: 0,
           columnMappings: [],
         });
       } else {
         useAppStore.setState({
           templates: mergedTemplates,
+          cardDataList: ensureCardIds(localState.cardDataList),
         });
       }
 
+      lastSyncedCards = [];
       await saveFullStateToFirestore(userId);
+      if (auth.currentUser?.uid !== userId) return;
       for (const t of mergedTemplates) {
         if (!t.isBuiltIn) {
           await saveTemplateToFirestore(userId, t);
+          if (auth.currentUser?.uid !== userId) return;
         }
       }
     }
 
     // Ensure active template is valid
+    if (auth.currentUser?.uid !== userId) return;
     const currentActiveId = useAppStore.getState().activeTemplateId;
     if (!currentActiveId && mergedTemplates.length > 0) {
       useAppStore.setState({ activeTemplateId: mergedTemplates[0].id });
     }
     sessionIsDirty = false;
   } catch (e) {
+    if (auth.currentUser?.uid !== userId) return;
+    if (isCloudUnavailableError(e)) {
+      useAppStore.setState({ cloudSyncStatus: 'local-only' });
+      return;
+    }
     console.error('Error syncing store with Firestore:', e);
+    useAppStore.setState({ cloudSyncStatus: 'error' });
   }
 }
 
 const resetStoreToDefaults = () => {
   sessionIsDirty = false;
+  latestSyncGen++;
+  lastSyncedCards = [];
+  cardSubcollectionActive = false;
   useAppStore.setState({
     organization: defaultOrg,
     hasSetup: false,
@@ -794,6 +941,7 @@ const resetStoreToDefaults = () => {
     columnMappings: [],
     selectedElementId: null,
     activeTab: 'dashboard',
+    cloudSyncStatus: 'idle',
   });
 };
 

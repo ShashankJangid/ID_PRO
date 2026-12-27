@@ -1,0 +1,458 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — ID Card Studio
+// ===============================================================
+//
+// This security rules file assumes the following Firestore paths:
+//
+// 1. Collection: users
+//    Document ID: {userId} (must match Firebase Auth UID, 1..128 chars)
+//    Access: Private owner-only read/create/update/delete (contains PII)
+//    Fields:
+//      - organization: map (optional, strict Organization schema below)
+//          - name: string (optional, 0..200 chars; empty string allowed pre-setup)
+//          - tagline: string (optional, 0..300 chars)
+//          - address: string (optional, 0..500 chars)
+//          - city: string (optional, 0..100 chars)
+//          - state: string (optional, 0..100 chars)
+//          - pincode: string (optional, 0..20 chars)
+//          - phone: string (optional, 0..40 chars)
+//          - email: string (optional, 0..254 chars; "" or valid email)
+//          - website: string (optional, 0..500 chars; "", http(s)://, or domain)
+//          - emergencyContact: string (optional, 0..40 chars)
+//          - primaryColor: string (optional, hex color)
+//          - secondaryColor: string (optional, hex color)
+//          - accentColor: string (optional, hex color)
+//          - brandColorsEnabled: bool (optional)
+//          - logos: list (optional, max 20 items)
+//          - signatures: list (optional, max 20 items)
+//          - assets: list (optional, max 20 items)
+//          - logo: string (optional, image URL or safe base64 data URI, max 500000 chars)
+//          - signature1: string (optional, image URL or safe base64 data URI, max 500000 chars)
+//          - signature1Label: string (optional, 0..100 chars)
+//          - signature2: string (optional, image URL or safe base64 data URI, max 500000 chars)
+//          - signature2Label: string (optional, 0..100 chars)
+//          - customFields: list (optional, max 20 items)
+//          - defaultQRFields: list (optional, max 20 items, QRFieldKey enum only)
+//      - hasSetup: bool (required)
+//      - cardDataList: list (optional, max 2000 items; omitted in compact >900KB sync)
+//      - activeTemplateId: string | null (optional, 1..128 chars when string)
+//      - columnMappings: list (optional, max 100 items)
+//      - exportFormat: string (optional, 'pdf' | 'png' | 'print')
+//      - darkMode: bool (optional)
+//      - themeColor: string (optional, hex color)
+//      - themeGradientColor: string (optional, hex color)
+//      - updatedAt: timestamp | ISO 8601 string (required)
+//
+// 2. Subcollection: users/{userId}/templates
+//    Document ID: {templateId} (1..128 chars, [A-Za-z0-9][A-Za-z0-9._:@-]*)
+//    Access: Private owner-only read/create/update/delete
+//    Note: Parent users/{userId} existence is NOT required because addTemplate
+//          writes the template and user profile concurrently (non-batched).
+//    Fields:
+//      - id: string (optional, 1..128 chars, must equal templateId if present)
+//      - name: string (required, 1..150 chars)
+//      - description: string (optional, 0..1000 chars)
+//      - category: string (optional, 'corporate' | 'school' | 'medical' | 'event' | 'minimal' | 'custom')
+//      - cardWidth: number (required, 100..4000)
+//      - cardHeight: number (required, 100..4000)
+//      - dpi: number (optional, 72..1200)
+//      - frontElements: list (optional, max 250 items)
+//      - backElements: list (optional, max 250 items)
+//      - suggestedMappings: map (optional, max 60 keys)
+//      - createdAt: timestamp | ISO 8601 string (optional, immutable once set)
+//      - updatedAt: timestamp | ISO 8601 string (optional)
+//      - isBuiltIn: bool (optional, must be false for custom user templates)
+//      - backgroundImage: string (optional, image URL or safe base64 data URI, max 800000 chars)
+//      - backgroundImageBack: string (optional, image URL or safe base64 data URI, max 800000 chars)
+//      - canvaEmbedUrl: string (optional, "" or https://*.canva.com/..., max 1000 chars)
+//      - canvaEmbedUrlBack: string (optional, "" or https://*.canva.com/..., max 1000 chars)
+//
+// 3. Subcollection: users/{userId}/cards (Phase 2 ready)
+//    Document ID: {cardId} (1..128 chars, [A-Za-z0-9][A-Za-z0-9._:@-]*)
+//    Access: Private owner-only read/create/update/delete
+//    Fields:
+//      - id: string (optional, 1..128 chars, must equal cardId if present)
+//      - name: string (required, 0..200 chars)
+//      - role: string (optional, 0..200 chars)
+//      - code: string (optional, 0..120 chars)
+//      - dob: string (optional, 0..60 chars)
+//      - blood: string (optional, 0..20 chars)
+//      - contact: string (optional, 0..40 chars)
+//      - address: string (optional, 0..500 chars)
+//      - issued: string (optional, 0..60 chars)
+//      - valid: string (optional, 0..60 chars)
+//      - emergency: string (optional, 0..40 chars)
+//      - photo: string (optional, "" / http(s) URL / raster base64 data URI, max 500000 chars)
+//      - fatherPhoto: string (optional, "" / http(s) URL / raster base64 data URI, max 500000 chars)
+//      - motherPhoto: string (optional, "" / http(s) URL / raster base64 data URI, max 500000 chars)
+//      - guardianPhoto: string (optional, "" / http(s) URL / raster base64 data URI, max 500000 chars)
+//      - custom1: string (optional, 0..500 chars)
+//      - custom2: string (optional, 0..500 chars)
+//      - custom3: string (optional, 0..500 chars)
+//      - createdAt: timestamp | ISO 8601 string (optional, immutable once set)
+//      - updatedAt: timestamp | ISO 8601 string (optional)
+//
+// NOTE: ISO 8601 string regex validates format only, not calendar validity
+// (e.g., Feb 31). Migrate createdAt/updatedAt to Firestore timestamp /
+// serverTimestamp() in Phase 2 for server-verified temporal checks.
+//
+// NOTE: Firestore Rules cannot loop over arbitrary list elements, so nested
+// items inside cardDataList, frontElements, backElements, columnMappings,
+// logos, signatures, assets, customFields, and suggestedMappings are bounded
+// at the container level rather than deeply validated element-by-element.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() &&
+             userId is string &&
+             userId.size() > 0 &&
+             userId.size() <= 128 &&
+             request.auth.uid == userId;
+    }
+
+    function isValidDocId(docId) {
+      return docId is string &&
+             docId.size() >= 1 &&
+             docId.size() <= 128 &&
+             docId != '.' &&
+             docId != '..' &&
+             docId.matches('^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$');
+    }
+
+    function isIncomingMap() {
+      return request.resource.data is map;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function immutableIfPresent(field) {
+      return !(field in resource.data) ||
+             ((field in request.resource.data) &&
+              request.resource.data[field] == resource.data[field]);
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNullableString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptionalNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             (data[field] is number &&
+              data[field] >= minVal &&
+              data[field] <= maxVal);
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+             (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isValidOptionalMap(data, field, maxKeys) {
+      return !(field in data) ||
+             (data[field] is map && data[field].size() <= maxKeys);
+    }
+
+    function isValidHexColor(val) {
+      return val is string &&
+             val.size() <= 9 &&
+             val.matches('^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$');
+    }
+
+    function isValidOptionalHexColor(data, field) {
+      return !(field in data) || isValidHexColor(data[field]);
+    }
+
+    function isValidEmail(val) {
+      return val is string &&
+             val.size() <= 254 &&
+             val.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidWebsiteUrl(val) {
+      return val is string &&
+             val.size() <= 500 &&
+             (val == '' ||
+              (val.size() > 8 && val[0:8] == 'https://') ||
+              (val.size() > 7 && val[0:7] == 'http://') ||
+              val.matches('^[a-zA-Z0-9][a-zA-Z0-9.-]*\\.[a-zA-Z]{2,}(/.*)?$'));
+    }
+
+    function isValidCanvaEmbedUrl(val) {
+      return val is string &&
+             val.size() <= 1000 &&
+             (val == '' ||
+              val.matches('^https://([a-zA-Z0-9-]+\\.)*canva\\.com(/.*)?$'));
+    }
+
+    function isValidDateString(val) {
+      return val is string &&
+             val.size() <= 40 &&
+             val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?$');
+    }
+
+    function isValidDateOrTimestamp(val) {
+      return val is timestamp || isValidDateString(val);
+    }
+
+    function isValidOptionalDateOrTimestamp(data, field) {
+      return !(field in data) || isValidDateOrTimestamp(data[field]);
+    }
+
+    // O(1) prefix checks avoid running RE2 across large Base64 payloads
+    function isHttpUrlPrefix(val) {
+      return (val.size() > 8 && val[0:8] == 'https://') ||
+             (val.size() > 7 && val[0:7] == 'http://');
+    }
+
+    function isRasterDataUriPrefix(val) {
+      return (val.size() > 22 && val[0:22] == 'data:image/png;base64,') ||
+             (val.size() > 23 && val[0:23] == 'data:image/jpeg;base64,') ||
+             (val.size() > 22 && val[0:22] == 'data:image/jpg;base64,') ||
+             (val.size() > 23 && val[0:23] == 'data:image/webp;base64,') ||
+             (val.size() > 22 && val[0:22] == 'data:image/gif;base64,');
+    }
+
+    function isSvgDataUriPrefix(val) {
+      return val.size() > 26 && val[0:26] == 'data:image/svg+xml;base64,';
+    }
+
+    function isValidCardImageRef(val, maxLen) {
+      return val is string &&
+             val.size() <= maxLen &&
+             (val == '' || isHttpUrlPrefix(val) || isRasterDataUriPrefix(val));
+    }
+
+    function isValidAssetImageRef(val, maxLen) {
+      return val is string &&
+             val.size() <= maxLen &&
+             (val == '' || isHttpUrlPrefix(val) || isRasterDataUriPrefix(val) || isSvgDataUriPrefix(val));
+    }
+
+    function isValidOptionalCardImageRef(data, field, maxLen) {
+      return !(field in data) || isValidCardImageRef(data[field], maxLen);
+    }
+
+    function isValidOptionalAssetImageRef(data, field, maxLen) {
+      return !(field in data) || isValidAssetImageRef(data[field], maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators (called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidOrganization(org) {
+      let allowedOrgKeys = [
+        'name', 'tagline', 'address', 'city', 'state', 'pincode',
+        'phone', 'email', 'website', 'emergencyContact',
+        'primaryColor', 'secondaryColor', 'accentColor', 'brandColorsEnabled',
+        'logos', 'signatures', 'assets',
+        'logo', 'signature1', 'signature1Label', 'signature2', 'signature2Label',
+        'customFields', 'defaultQRFields'
+      ];
+      let allowedQRKeys = [
+        'name', 'role', 'code', 'dob', 'blood', 'contact',
+        'address', 'issued', 'valid', 'emergency',
+        'orgName', 'orgPhone', 'orgEmail', 'orgWebsite'
+      ];
+      return org is map &&
+             hasOnlyAllowedFields(org, allowedOrgKeys) &&
+             isValidOptionalString(org, 'name', 0, 200) &&
+             isValidOptionalString(org, 'tagline', 0, 300) &&
+             isValidOptionalString(org, 'address', 0, 500) &&
+             isValidOptionalString(org, 'city', 0, 100) &&
+             isValidOptionalString(org, 'state', 0, 100) &&
+             isValidOptionalString(org, 'pincode', 0, 20) &&
+             isValidOptionalString(org, 'phone', 0, 40) &&
+             (!('email' in org) || org.email == '' || isValidEmail(org.email)) &&
+             (!('website' in org) || isValidWebsiteUrl(org.website)) &&
+             isValidOptionalString(org, 'emergencyContact', 0, 40) &&
+             isValidOptionalHexColor(org, 'primaryColor') &&
+             isValidOptionalHexColor(org, 'secondaryColor') &&
+             isValidOptionalHexColor(org, 'accentColor') &&
+             isValidOptionalBool(org, 'brandColorsEnabled') &&
+             isValidOptionalList(org, 'logos', 20) &&
+             isValidOptionalList(org, 'signatures', 20) &&
+             isValidOptionalList(org, 'assets', 20) &&
+             isValidOptionalAssetImageRef(org, 'logo', 500000) &&
+             isValidOptionalAssetImageRef(org, 'signature1', 500000) &&
+             isValidOptionalString(org, 'signature1Label', 0, 100) &&
+             isValidOptionalAssetImageRef(org, 'signature2', 500000) &&
+             isValidOptionalString(org, 'signature2Label', 0, 100) &&
+             isValidOptionalList(org, 'customFields', 20) &&
+             (!('defaultQRFields' in org) ||
+              (org.defaultQRFields is list &&
+               org.defaultQRFields.size() <= 20 &&
+               org.defaultQRFields.hasOnly(allowedQRKeys)));
+    }
+
+    function isValidUserDoc(data) {
+      let allowedKeys = [
+        'organization', 'hasSetup', 'cardDataList', 'activeTemplateId',
+        'columnMappings', 'exportFormat', 'darkMode', 'themeColor',
+        'themeGradientColor', 'updatedAt'
+      ];
+      return data is map &&
+             hasRequiredFields(data, ['hasSetup', 'updatedAt']) &&
+             hasOnlyAllowedFields(data, allowedKeys) &&
+             (!('organization' in data) || isValidOrganization(data.organization)) &&
+             data.hasSetup is bool &&
+             isValidOptionalList(data, 'cardDataList', 2000) &&
+             isValidOptionalNullableString(data, 'activeTemplateId', 1, 128) &&
+             isValidOptionalList(data, 'columnMappings', 100) &&
+             (!('exportFormat' in data) || data.exportFormat in ['pdf', 'png', 'print']) &&
+             isValidOptionalBool(data, 'darkMode') &&
+             isValidOptionalHexColor(data, 'themeColor') &&
+             isValidOptionalHexColor(data, 'themeGradientColor') &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidTemplate(data, templateId) {
+      let allowedKeys = [
+        'id', 'name', 'description', 'category', 'cardWidth', 'cardHeight', 'dpi',
+        'frontElements', 'backElements', 'suggestedMappings', 'createdAt',
+        'updatedAt', 'isBuiltIn', 'backgroundImage', 'backgroundImageBack',
+        'canvaEmbedUrl', 'canvaEmbedUrlBack'
+      ];
+      let allowedCategories = [
+        'corporate', 'school', 'medical', 'event', 'minimal', 'custom'
+      ];
+      return data is map &&
+             hasRequiredFields(data, ['name', 'cardWidth', 'cardHeight']) &&
+             hasOnlyAllowedFields(data, allowedKeys) &&
+             (!('id' in data) || (data.id is string && data.id == templateId && data.id.size() >= 1 && data.id.size() <= 128)) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
+             isValidOptionalString(data, 'description', 0, 1000) &&
+             (!('category' in data) || data.category in allowedCategories) &&
+             data.cardWidth is number && data.cardWidth >= 100 && data.cardWidth <= 4000 &&
+             data.cardHeight is number && data.cardHeight >= 100 && data.cardHeight <= 4000 &&
+             isValidOptionalNumberRange(data, 'dpi', 72, 1200) &&
+             isValidOptionalList(data, 'frontElements', 250) &&
+             isValidOptionalList(data, 'backElements', 250) &&
+             isValidOptionalMap(data, 'suggestedMappings', 60) &&
+             isValidOptionalDateOrTimestamp(data, 'createdAt') &&
+             isValidOptionalDateOrTimestamp(data, 'updatedAt') &&
+             (!('isBuiltIn' in data) || data.isBuiltIn == false) &&
+             isValidOptionalAssetImageRef(data, 'backgroundImage', 800000) &&
+             isValidOptionalAssetImageRef(data, 'backgroundImageBack', 800000) &&
+             (!('canvaEmbedUrl' in data) || isValidCanvaEmbedUrl(data.canvaEmbedUrl)) &&
+             (!('canvaEmbedUrlBack' in data) || isValidCanvaEmbedUrl(data.canvaEmbedUrlBack));
+    }
+
+    function isValidCard(data, cardId) {
+      let allowedKeys = [
+        'id', 'name', 'role', 'code', 'dob', 'blood', 'contact', 'address',
+        'issued', 'valid', 'emergency', 'photo', 'fatherPhoto', 'motherPhoto',
+        'guardianPhoto', 'custom1', 'custom2', 'custom3', 'createdAt', 'updatedAt'
+      ];
+      return data is map &&
+             hasRequiredFields(data, ['name']) &&
+             hasOnlyAllowedFields(data, allowedKeys) &&
+             (!('id' in data) || (data.id is string && data.id == cardId && data.id.size() >= 1 && data.id.size() <= 128)) &&
+             data.name is string && data.name.size() >= 0 && data.name.size() <= 200 &&
+             isValidOptionalString(data, 'role', 0, 200) &&
+             isValidOptionalString(data, 'code', 0, 120) &&
+             isValidOptionalString(data, 'dob', 0, 60) &&
+             isValidOptionalString(data, 'blood', 0, 20) &&
+             isValidOptionalString(data, 'contact', 0, 40) &&
+             isValidOptionalString(data, 'address', 0, 500) &&
+             isValidOptionalString(data, 'issued', 0, 60) &&
+             isValidOptionalString(data, 'valid', 0, 60) &&
+             isValidOptionalString(data, 'emergency', 0, 40) &&
+             isValidOptionalCardImageRef(data, 'photo', 500000) &&
+             isValidOptionalCardImageRef(data, 'fatherPhoto', 500000) &&
+             isValidOptionalCardImageRef(data, 'motherPhoto', 500000) &&
+             isValidOptionalCardImageRef(data, 'guardianPhoto', 500000) &&
+             isValidOptionalString(data, 'custom1', 0, 500) &&
+             isValidOptionalString(data, 'custom2', 0, 500) &&
+             isValidOptionalString(data, 'custom3', 0, 500) &&
+             isValidOptionalDateOrTimestamp(data, 'createdAt') &&
+             isValidOptionalDateOrTimestamp(data, 'updatedAt');
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User profile, organization metadata, settings, and optional compact cardDataList
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isIncomingMap() &&
+                       isValidUserDoc(request.resource.data);
+      allow update: if isOwner(userId) &&
+                       isIncomingMap() &&
+                       isValidUserDoc(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      // Custom user ID card templates
+      match /templates/{templateId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(templateId) &&
+                         isIncomingMap() &&
+                         isValidTemplate(request.resource.data, templateId);
+        allow update: if isOwner(userId) &&
+                         isValidDocId(templateId) &&
+                         isIncomingMap() &&
+                         isValidTemplate(request.resource.data, templateId) &&
+                         immutableIfPresent('createdAt');
+        allow delete: if isOwner(userId);
+      }
+
+      // Phase 2: Individual CardData records (decoupled from 1 MiB user document limit)
+      match /cards/{cardId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(cardId) &&
+                         isIncomingMap() &&
+                         isValidCard(request.resource.data, cardId);
+        allow update: if isOwner(userId) &&
+                         isValidDocId(cardId) &&
+                         isIncomingMap() &&
+                         isValidCard(request.resource.data, cardId) &&
+                         immutableIfPresent('createdAt');
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

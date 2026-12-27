@@ -1,0 +1,22 @@
+rules_version = '2';
+
+// Phase 2 Cloud Storage Security Rules for ID Card Studio
+// Keeps user photos, logos, signatures, and backgrounds isolated per account.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /users/{userId}/{allPaths=**} {
+      // Only the authenticated owner may read or write their own assets
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*|application/pdf|application/zip');
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
